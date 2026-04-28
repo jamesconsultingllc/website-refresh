@@ -19,6 +19,16 @@ export default {
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
+        steel: {
+          950: "hsl(var(--steel-950))",
+          900: "hsl(var(--steel-900))",
+          800: "hsl(var(--steel-800))",
+          700: "hsl(var(--steel-700))",
+        },
+        "technical-red": {
+          DEFAULT: "hsl(var(--technical-red))",
+          glow: "hsl(var(--technical-red-glow))",
+        },
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
@@ -57,6 +67,16 @@ export default {
           border: "hsl(var(--sidebar-border))",
           ring: "hsl(var(--sidebar-ring))",
         },
+      },
+      fontFamily: {
+        sans: ["'Inter Tight'", "system-ui", "sans-serif"],
+        mono: ["'IBM Plex Mono'", "ui-monospace", "monospace"],
+      },
+      boxShadow: {
+        red: "var(--shadow-red)",
+      },
+      backgroundImage: {
+        "gradient-red": "var(--gradient-red)",
       },
       borderRadius: {
         lg: "var(--radius)",
