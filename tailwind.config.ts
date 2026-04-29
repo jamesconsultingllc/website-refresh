@@ -69,14 +69,15 @@ export default {
         },
       },
       fontFamily: {
-        sans: ["'Inter Tight'", "system-ui", "sans-serif"],
+        sans: ["'Plus Jakarta Sans'", "system-ui", "sans-serif"],
         mono: ["'IBM Plex Mono'", "ui-monospace", "monospace"],
       },
       boxShadow: {
         red: "var(--shadow-red)",
+        soft: "var(--shadow-soft)",
       },
       backgroundImage: {
-        "gradient-red": "var(--gradient-red)",
+        "gradient-soft": "var(--gradient-soft)",
       },
       borderRadius: {
         lg: "var(--radius)",
