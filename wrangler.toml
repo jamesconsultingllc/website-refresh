@@ -1,0 +1,11 @@
+# Cloudflare Pages config (Pages Functions live in `./functions/api/*`).
+# `wrangler pages deploy` reads this file when run from the repo root.
+name = "jc-website"
+account_id = "bf3acce3eec35eea7d8b29e5bcdfd942"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "./dist"
+
+# Per-env secrets (HUBSPOT_PRIVATE_APP_TOKEN) are NOT defined here. They must be
+# pushed once per Pages environment via:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
+# and select Production / Preview when prompted.

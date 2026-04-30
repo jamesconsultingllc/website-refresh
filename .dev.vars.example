@@ -1,0 +1,4 @@
+# Copy to `.dev.vars` and fill in the real value.
+# `.dev.vars` is gitignored; this `.example` file is committed as documentation.
+
+HUBSPOT_PRIVATE_APP_TOKEN=pat-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
