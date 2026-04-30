@@ -235,7 +235,21 @@ When changing contact-creation logic or adding new HubSpot calls, consult the Hu
 
 ### Tests
 
-Vitest in jsdom with `@testing-library/jest-dom` and `globals: true` (no need to import `describe`/`it`/`expect`). `src/test/setup.ts` polyfills `window.matchMedia`. Test files: `src/**/*.{test,spec}.{ts,tsx}`. The Pages Function is currently untested.
+This repo uses three layers of tests, all required by AGENTS.md (BDD + TDD First):
+
+1. **Vitest unit tests** (jsdom + `@testing-library/jest-dom`, `globals: true`).
+   - Test files: `src/**/*.{test,spec}.{ts,tsx}` and `functions/**/*.{test,spec}.ts`.
+   - `src/test/setup.ts` polyfills `window.matchMedia`.
+   - Run: `npm test` (one-shot) or `npm run test:watch`.
+2. **vitest-cucumber BDD** for the Pages Function (`features/api/*.feature` + matching `*.feature.test.ts`).
+   - Runner: `@amiceli/vitest-cucumber`. Picked up by the same `vitest run` command.
+   - Use `BeforeEachScenario` / `AfterEachScenario` (NOT plain `beforeEach`) — vitest-cucumber treats each step as its own test, so plain `beforeEach` resets state between steps.
+3. **playwright-bdd E2E** for user journeys (`features/e2e/*.feature` + `features/e2e/steps/*.ts`).
+   - Runner: `playwright-bdd` + `@playwright/test`. Run: `npm run test:e2e` (or `:ui` for the inspector).
+   - The `webServer` config builds with `--mode development` and serves via `vite preview`, so it does NOT depend on a real HubSpot token. Steps mock `/api/lead` with `page.route()`.
+   - Generated specs land in `.features-gen/` (gitignored).
+
+When adding a new feature: write the `.feature` first, then the unit tests, then the implementation. The Pages Function (`functions/api/lead.ts`) is fully covered by both unit tests and BDD scenarios — keep it that way.
 
 ### Branching
 
