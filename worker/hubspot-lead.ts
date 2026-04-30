@@ -43,10 +43,25 @@ function corsHeaders(origin: string): HeadersInit {
   };
 }
 
+// Security response headers applied to every non-preflight response.
+// Kept narrow on purpose: this endpoint only ever returns JSON.
+function securityHeaders(): HeadersInit {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-site",
+  };
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const allowed = env.ALLOWED_ORIGIN || "*";
-    const headers = { ...corsHeaders(allowed), "Content-Type": "application/json" };
+    const headers = {
+      ...corsHeaders(allowed),
+      ...securityHeaders(),
+      "Content-Type": "application/json",
+    };
 
     if (req.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(allowed) });
@@ -91,8 +106,17 @@ export default {
     if (isNonEmptyString(body.company, 120)) properties.company = (body.company as string).trim();
     if (isNonEmptyString(body.message, 1000)) properties.message = (body.message as string).trim();
 
-    // HubSpot CRM v3 — create contact
-    // https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/contacts
+    // HubSpot CRM v3 — create contact.
+    // API reference:
+    //   - Overview: https://developers.hubspot.com/docs/api-reference/latest/overview
+    //   - Contacts: https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/contacts
+    //
+    // Design note: this endpoint intentionally CREATES only (and treats HubSpot's
+    // 409 duplicate response as success). It is NOT an upsert. Because the worker
+    // is public and unauthenticated, upserting by email would let anyone overwrite
+    // existing-contact fields (firstname/company/phone/etc.) just by knowing the
+    // email address. Keep create-with-409-dedupe unless you add an auth gate
+    // (e.g. Turnstile + per-origin signing) in front of the upsert path.
     const hsRes = await fetch("https://api.hubapi.com/crm/v3/objects/contacts", {
       method: "POST",
       headers: {
@@ -107,8 +131,10 @@ export default {
       return new Response(JSON.stringify({ ok: true, deduped: true }), { status: 200, headers });
     }
     if (!hsRes.ok) {
-      const text = await hsRes.text();
-      console.error("HubSpot error", hsRes.status, text);
+      // PII-safe log: drop response body (HubSpot echoes submitted email/name in
+      // error payloads) and request payload entirely. Status code + Cloudflare's
+      // built-in request id (cf-ray, in metrics) are enough to investigate.
+      console.error("HubSpot upstream error", { status: hsRes.status });
       return new Response(JSON.stringify({ error: "Upstream error" }), { status: 502, headers });
     }
 
