@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, cloneElement, isValidElement } from "react";
 import { z } from "zod";
 import { Shield, Code2, Layout, TrendingUp, CheckCircle2, Star, ArrowRight, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,11 +39,19 @@ const TRUST_POINTS = [
 const Index = () => {
   return (
     <div className="min-h-dvh bg-background text-foreground">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      >
+        Skip to main content
+      </a>
       <Nav />
-      <Hero />
-      <Services />
-      <TrustBar />
-      <Contact />
+      <main id="main">
+        <Hero />
+        <Services />
+        <TrustBar />
+        <Contact />
+      </main>
       <Footer />
     </div>
   );
@@ -85,7 +93,7 @@ const Hero = () => (
       <div className="mt-8 flex flex-wrap gap-3">
         <Button asChild size="lg" className="rounded-full bg-foreground text-background hover:bg-foreground/85">
           <a href="#contact">
-            Start your project <ArrowRight className="ml-2 size-4" />
+            Start your project <ArrowRight className="ml-2 size-4" aria-hidden="true" />
           </a>
         </Button>
         <Button asChild size="lg" variant="outline" className="rounded-full">
@@ -134,7 +142,7 @@ const TrustBar = () => (
       <div className="col-span-12 lg:col-span-5">
         <div className="flex items-center gap-2 mb-3">
           {[1, 2, 3, 4, 5].map((n) => (
-            <Star key={n} className="size-4 fill-amber-400 text-amber-400" />
+            <Star key={n} aria-hidden="true" className="size-4 fill-amber-400 text-amber-400" />
           ))}
           <span className="text-sm text-muted-foreground font-medium ml-1">Trusted since 2008</span>
         </div>
@@ -145,7 +153,7 @@ const TrustBar = () => (
       <ul className="col-span-12 lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3">
         {TRUST_POINTS.map((point) => (
           <li key={point} className="flex items-start gap-3 p-4 rounded-xl bg-background border border-border">
-            <CheckCircle2 className="size-5 text-primary shrink-0 mt-0.5" />
+            <CheckCircle2 aria-hidden="true" className="size-5 text-primary shrink-0 mt-0.5" />
             <span className="text-sm font-medium">{point}</span>
           </li>
         ))}
@@ -190,8 +198,9 @@ const Contact = () => {
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       setDone(true);
       toast({ title: "Thanks!", description: "We'll be in touch within one business day." });
-    } catch (err) {
-      console.error(err);
+    } catch {
+      // No PII in logs (form data may contain personal info). Toast handles the
+      // user-facing message; transient errors are observable in network tab.
       toast({
         title: "Couldn't send your message",
         description: "Please try again, or email hello@jamesconsulting.com.",
@@ -217,8 +226,8 @@ const Contact = () => {
 
         <div className="col-span-12 lg:col-span-7">
           {done ? (
-            <div className="p-8 rounded-2xl border border-border bg-accent/40 flex items-start gap-4">
-              <CheckCircle2 className="size-6 text-primary shrink-0 mt-0.5" />
+            <div className="p-8 rounded-2xl border border-border bg-accent/40 flex items-start gap-4" role="status" aria-live="polite">
+              <CheckCircle2 aria-hidden="true" className="size-6 text-primary shrink-0 mt-0.5" />
               <div>
                 <h3 className="font-semibold text-lg">Message received.</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
@@ -233,15 +242,15 @@ const Contact = () => {
               noValidate
             >
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <Field id="firstname" label="First name" error={errors.firstname}>
+                <Field id="firstname" label="First name" required error={errors.firstname}>
                   <Input id="firstname" name="firstname" required autoComplete="given-name" />
                 </Field>
-                <Field id="lastname" label="Last name" error={errors.lastname}>
+                <Field id="lastname" label="Last name" required error={errors.lastname}>
                   <Input id="lastname" name="lastname" required autoComplete="family-name" />
                 </Field>
               </div>
-              <Field id="email" label="Email" error={errors.email}>
-                <Input id="email" name="email" type="email" required autoComplete="email" />
+              <Field id="email" label="Email" required error={errors.email}>
+                <Input id="email" name="email" type="email" required autoComplete="email" inputMode="email" />
               </Field>
               <Field id="company" label="Company" optional error={errors.company}>
                 <Input id="company" name="company" autoComplete="organization" />
@@ -253,15 +262,16 @@ const Contact = () => {
                 type="submit"
                 size="lg"
                 disabled={submitting}
+                aria-busy={submitting}
                 className="w-full rounded-full bg-primary text-primary-foreground hover:bg-primary/90"
               >
                 {submitting ? (
                   <>
-                    <Loader2 className="mr-2 size-4 animate-spin" /> Sending…
+                    <Loader2 aria-hidden="true" className="mr-2 size-4 animate-spin motion-reduce:animate-none" /> Sending…
                   </>
                 ) : (
                   <>
-                    Send message <ArrowRight className="ml-2 size-4" />
+                    Send message <ArrowRight aria-hidden="true" className="ml-2 size-4" />
                   </>
                 )}
               </Button>
@@ -280,24 +290,42 @@ const Field = ({
   id,
   label,
   optional,
+  required,
   error,
   children,
 }: {
   id: string;
   label: string;
   optional?: boolean;
+  required?: boolean;
   error?: string;
   children: React.ReactNode;
-}) => (
-  <div className="space-y-2">
-    <Label htmlFor={id} className="flex items-center gap-2">
-      {label}
-      {optional && <span className="text-xs text-muted-foreground font-normal">(optional)</span>}
-    </Label>
-    {children}
-    {error && <p className="text-xs text-destructive">{error}</p>}
-  </div>
-);
+}) => {
+  const errorId = `${id}-error`;
+  // Inject aria attributes into the single input/textarea child without
+  // requiring every call site to repeat them.
+  const control = isValidElement(children)
+    ? cloneElement(children as React.ReactElement<Record<string, unknown>>, {
+        "aria-invalid": error ? true : undefined,
+        "aria-describedby": error ? errorId : undefined,
+        "aria-required": required ? true : undefined,
+      })
+    : children;
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id} className="flex items-center gap-2">
+        {label}
+        {optional && <span className="text-xs text-muted-foreground font-normal">(optional)</span>}
+      </Label>
+      {control}
+      {error && (
+        <p id={errorId} role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+};
 
 const Footer = () => (
   <footer className="border-t border-border px-6 py-10">
