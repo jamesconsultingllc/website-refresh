@@ -1,0 +1,305 @@
+/**
+ * Tests for the Pages Function at functions/api/lead.ts.
+ *
+ * Strategy: stub globalThis.fetch (HubSpot calls go through fetch), build a
+ * minimal Request + Env, and call onRequestPost directly. We assert HTTP
+ * status, JSON shape, security headers, and that the body sent to HubSpot
+ * is restricted to the allowlist (no spread of arbitrary user input).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onRequestPost } from "./lead";
+
+type AnyPagesFn = (ctx: { request: Request; env: { HUBSPOT_PRIVATE_APP_TOKEN: string } }) => Promise<Response>;
+const handler = onRequestPost as unknown as AnyPagesFn;
+
+const mkReq = (body: unknown, init: RequestInit = {}) =>
+  new Request("https://example.test/api/lead", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+    ...init,
+  });
+
+const VALID = {
+  firstname: "Ada",
+  lastname: "Lovelace",
+  email: "ada@analytical.engine",
+  company: "Analytical Engine Co",
+  message: "Looking for help with mechanical computation.",
+};
+
+// Minimal HubSpot mock: a queue of responses to return for sequential fetch calls.
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function queue(...responses: Array<Partial<Response> & { _json?: unknown }>) {
+  for (const r of responses) {
+    fetchMock.mockImplementationOnce(() => {
+      const status = r.status ?? 200;
+      // 204/304 (and 1xx) cannot legally have a body in the Response constructor.
+      const body = status === 204 || status === 304 ? null : JSON.stringify(r._json ?? {});
+      return Promise.resolve(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
+    });
+  }
+}
+
+beforeEach(() => {
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("POST /api/lead — security headers", () => {
+  it("applies hardening headers on every response (success and error paths)", async () => {
+    queue({ status: 201, _json: { id: "999" } });
+    const okRes = await handler({ request: mkReq({ ...VALID, company: undefined }), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+    const errRes = await handler({ request: mkReq({}), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+
+    for (const res of [okRes, errRes]) {
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cross-Origin-Resource-Policy")).toBe("same-site");
+      expect(res.headers.get("Content-Type")).toMatch(/application\/json/);
+    }
+  });
+});
+
+describe("POST /api/lead — request validation", () => {
+  it("rejects malformed JSON with 400 + Invalid JSON", async () => {
+    const res = await handler({
+      request: mkReq("not-json{"),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid JSON" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing required fields with 400 + fieldErrors map", async () => {
+    const res = await handler({
+      request: mkReq({}),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; fieldErrors: Record<string, string> };
+    expect(body.error).toBe("Validation failed");
+    expect(body.fieldErrors).toMatchObject({
+      firstname: expect.any(String),
+      lastname: expect.any(String),
+      email: expect.any(String),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid email shape", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, email: "not-an-email" }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { fieldErrors: Record<string, string> };
+    expect(body.fieldErrors.email).toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/lead — server configuration", () => {
+  it("returns 500 + generic message when the HubSpot token is missing", async () => {
+    const res = await handler({
+      request: mkReq(VALID),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "" },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Server misconfigured" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/lead — happy path", () => {
+  it("creates a contact, links a company by domain, and returns ok=true with the new id", async () => {
+    queue(
+      { status: 201, _json: { id: "111" } },                      // POST contacts
+      { status: 200, _json: { results: [] } },                    // companies search (no hit)
+      { status: 201, _json: { id: "222" } },                      // POST companies
+      { status: 204 },                                            // PUT v4 association
+    );
+
+    const res = await handler({
+      request: mkReq(VALID),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "tkn" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      id: "111",
+      companyId: "222",
+      deduped: false,
+    });
+
+    // Contact create call -- only the allowlist should appear in `properties`.
+    const [contactsUrl, contactsInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(contactsUrl).toBe("https://api.hubapi.com/crm/v3/objects/contacts");
+    expect(contactsInit.method).toBe("POST");
+    expect((contactsInit.headers as Record<string, string>).Authorization).toBe("Bearer tkn");
+    const contactPayload = JSON.parse(contactsInit.body as string) as { properties: Record<string, unknown> };
+    expect(Object.keys(contactPayload.properties).sort()).toEqual([
+      "company",
+      "email",
+      "firstname",
+      "lastname",
+      "message",
+    ]);
+  });
+
+  it("ignores attacker-controlled extra fields (no spread of input into HubSpot properties)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
+
+    const res = await handler({
+      request: mkReq({
+        ...VALID,
+        company: undefined,
+        // Hostile extras attempting to inject into HubSpot:
+        hs_lead_status: "OPEN_DEAL",
+        lifecyclestage: "customer",
+        owner: "attacker@evil.test",
+        __proto__: { admin: true },
+      }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as { properties: Record<string, unknown> };
+    // Allowlist: ONLY the explicit known-safe fields are forwarded. Hostile extras
+    // (hs_lead_status, lifecyclestage, owner, __proto__) must not appear.
+    expect(Object.keys(sent.properties).sort()).toEqual(["email", "firstname", "lastname", "message"]);
+    expect(sent.properties).not.toHaveProperty("hs_lead_status");
+    expect(sent.properties).not.toHaveProperty("lifecyclestage");
+    expect(sent.properties).not.toHaveProperty("owner");
+    expect(sent.properties).not.toHaveProperty("admin");
+  });
+});
+
+describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
+  it("treats 409 as success, parses Existing ID, and reports deduped=true", async () => {
+    queue(
+      {
+        status: 409,
+        _json: {
+          status: "error",
+          message: "Contact already exists. Existing ID: 7654321",
+          category: "CONFLICT",
+        },
+      },
+      // No company provided in this test, so no company-link calls expected.
+    );
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      id: "7654321",
+      companyId: null,
+      deduped: true,
+    });
+  });
+});
+
+describe("POST /api/lead — HubSpot upstream errors", () => {
+  it("returns 502 + generic message when HubSpot returns a non-409 error and does NOT echo upstream payload", async () => {
+    queue({
+      status: 500,
+      _json: {
+        status: "error",
+        // HubSpot often echoes input back into error messages -- this MUST NOT
+        // make it through to our response.
+        message: "Internal failure for ada@analytical.engine",
+        category: "INTERNAL_ERROR",
+      },
+    });
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(502);
+    const body = await res.text();
+    expect(body).toBe(JSON.stringify({ error: "Upstream error" }));
+    expect(body).not.toContain("ada@analytical.engine");
+    expect(body).not.toContain("Internal failure");
+  });
+});
+
+describe("POST /api/lead — company linking by email domain", () => {
+  it("creates a Company without a domain (and no domain search) when the email is on a free-mail provider (gmail.com)", async () => {
+    queue(
+      { status: 201, _json: { id: "111" } },                   // contact
+      { status: 201, _json: { id: "C-FREEMAIL" } },            // company create (no search, no domain)
+      { status: 204 },                                         // associate
+    );
+
+    const res = await handler({
+      request: mkReq({ ...VALID, email: "ada@gmail.com" }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-FREEMAIL" });
+    // No /search call -- the function bypasses domain search for free-mail providers.
+    const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
+    expect(urls.some((u) => u.includes("/companies/search"))).toBe(false);
+    // The Company create call must NOT include a domain property (would otherwise pin gmail.com as a tenant).
+    const companyCreateCall = fetchMock.mock.calls.find((c) =>
+      (c as [string])[0].endsWith("/crm/v3/objects/companies"),
+    ) as [string, RequestInit];
+    const sentBody = JSON.parse(companyCreateCall[1].body as string) as { properties: Record<string, unknown> };
+    expect(sentBody.properties).not.toHaveProperty("domain");
+  });
+
+  it("re-uses an existing Company when domain search returns a hit", async () => {
+    queue(
+      { status: 201, _json: { id: "111" } },                                      // contact
+      { status: 200, _json: { results: [{ id: "C-EXISTING" }] } },                // companies search hit
+      { status: 204 },                                                            // association
+    );
+
+    const res = await handler({
+      request: mkReq(VALID),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-EXISTING" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // No POST /companies (creation) -- search hit, then associate only.
+    const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
+    expect(urls.some((u) => u.endsWith("/crm/v3/objects/companies") && !u.includes("search"))).toBe(false);
+  });
+
+  it("does NOT fail the lead submission when company-link calls fail", async () => {
+    queue(
+      { status: 201, _json: { id: "111" } },                              // contact OK
+      { status: 500, _json: {} },                                         // companies search fails
+      { status: 500, _json: {} },                                         // companies create fails
+    );
+
+    const res = await handler({
+      request: mkReq(VALID),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: null });
+  });
+});
