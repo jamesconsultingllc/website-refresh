@@ -15,11 +15,11 @@ name: Deploy
 # Required GitHub repository variables (Settings → Variables → Actions):
 #   PAGES_PROJECT_NAME       — Cloudflare Pages project name (e.g. "jc-website")
 #
-# Required GitHub environment variables (Settings → Environments → {dev,qa,prod} → Variables):
+# Required GitHub environment variables (Settings → Environments → {dev,staging,prod} → Variables):
 #   VITE_SITE_URL            — public site URL for that environment.
-#                              dev  → e.g. https://develop.jc-website-380.pages.dev
-#                              qa   → e.g. https://staging.jc-website-380.pages.dev
-#                              prod → https://www.jamesconsulting.biz
+#                              dev     → e.g. https://develop.jc-website-380.pages.dev
+#                              staging → e.g. https://staging.jc-website-380.pages.dev
+#                              prod    → https://www.jamesconsulting.biz
 #                              The `environment:` field on the deploy job auto-selects
 #                              the right scope, so the workflow only ever references
 #                              `vars.VITE_SITE_URL` once.
@@ -38,7 +38,7 @@ on:
         description: "Target environment"
         required: true
         type: choice
-        options: [dev, qa, prod]
+        options: [dev, staging, prod]
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -63,7 +63,7 @@ jobs:
           elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
             echo "target=dev" >> "$GITHUB_OUTPUT"
           elif [[ "${{ github.ref }}" == refs/heads/release/* ]]; then
-            echo "target=qa" >> "$GITHUB_OUTPUT"
+            echo "target=staging" >> "$GITHUB_OUTPUT"
           else
             echo "No env mapping for ref ${{ github.ref }}"; exit 1
           fi
@@ -85,7 +85,7 @@ jobs:
 
       - name: Resolve frontend env vars
         id: vars
-        # VITE_SITE_URL is environment-scoped (dev/qa/prod each define their own);
+        # VITE_SITE_URL is environment-scoped (dev/staging/prod each define their own);
         # only the robots policy varies by branch, so we set it inline here.
         run: |
           case "${{ needs.resolve-env.outputs.target }}" in
