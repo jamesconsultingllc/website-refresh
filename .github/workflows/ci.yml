@@ -7,8 +7,16 @@ name: CI
 on:
   push:
     branches: [main, develop, "release/**"]
+    paths-ignore: &docs-ignore
+      - "**/*.md"
+      - "LICENSE"
+      - ".gitignore"
+      - ".github/copilot-instructions.md"
+      - "**/.env.example"
+      - ".vscode/**"
   pull_request:
     branches: [main, develop, "release/**"]
+    paths-ignore: *docs-ignore
 
 # Cancel superseded runs on the same ref to save minutes.
 concurrency:
