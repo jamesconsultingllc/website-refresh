@@ -25,6 +25,7 @@ concurrency:
 
 permissions:
   contents: read
+  checks: write
 
 jobs:
   build:
@@ -48,7 +49,26 @@ jobs:
         run: npm run lint
 
       - name: Test (Vitest unit + vitest-cucumber BDD)
-        run: npm test
+        run: npm run test:ci
+
+      # Renders a per-test inline report on the PR check (via JUnit XML).
+      # `if: always()` so failed tests still produce the report.
+      - name: Publish test report
+        if: always()
+        uses: dorny/test-reporter@v1
+        with:
+          name: Vitest Results
+          path: test-results/junit.xml
+          reporter: jest-junit
+          fail-on-error: false
+
+      - name: Upload test results (JUnit XML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-junit
+          path: test-results/junit.xml
+          retention-days: 7
 
       - name: Build (frontend + Pages Functions)
         # CI build is a sanity check, not a deploy. Provide safe defaults for the
