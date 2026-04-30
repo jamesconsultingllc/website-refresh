@@ -1,6 +1,7 @@
 name: CI
 
 # Runs on every push and PR. Validates lint, types, tests, and a production build.
+# E2E (playwright-bdd + axe) runs only on push to develop/main to keep PR feedback fast.
 # Deploys are handled by deploy.yml (which runs after this on push events).
 
 on:
@@ -35,11 +36,57 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Lint
+      - name: Lint (ESLint + jsx-a11y + i18next/no-literal-string)
         run: npm run lint
 
-      - name: Test
+      - name: Test (Vitest unit + vitest-cucumber BDD)
         run: npm test
 
       - name: Build (frontend + Pages Functions)
         run: npm run build
+
+  e2e:
+    name: E2E · Playwright-BDD + axe
+    # Only on push to integration branches — keeps PRs fast. Local devs can run
+    # `npm run test:e2e` against the same suite.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Cache the Playwright browser binaries to avoid the ~150MB download every run.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright (chromium + system deps)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright system deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Run E2E (playwright-bdd + axe-core)
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

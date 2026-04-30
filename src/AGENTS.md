@@ -239,17 +239,33 @@ This repo uses three layers of tests, all required by AGENTS.md (BDD + TDD First
 
 1. **Vitest unit tests** (jsdom + `@testing-library/jest-dom`, `globals: true`).
    - Test files: `src/**/*.{test,spec}.{ts,tsx}` and `functions/**/*.{test,spec}.ts`.
-   - `src/test/setup.ts` polyfills `window.matchMedia`.
+   - `src/test/setup.ts` polyfills `window.matchMedia` and initializes i18n so `t()` resolves to English in tests.
    - Run: `npm test` (one-shot) or `npm run test:watch`.
 2. **vitest-cucumber BDD** for the Pages Function (`features/api/*.feature` + matching `*.feature.test.ts`).
    - Runner: `@amiceli/vitest-cucumber`. Picked up by the same `vitest run` command.
    - Use `BeforeEachScenario` / `AfterEachScenario` (NOT plain `beforeEach`) — vitest-cucumber treats each step as its own test, so plain `beforeEach` resets state between steps.
-3. **playwright-bdd E2E** for user journeys (`features/e2e/*.feature` + `features/e2e/steps/*.ts`).
+3. **playwright-bdd E2E + axe** for user journeys (`features/e2e/*.feature` + `features/e2e/steps/*.ts`).
    - Runner: `playwright-bdd` + `@playwright/test`. Run: `npm run test:e2e` (or `:ui` for the inspector).
+   - `features/e2e/accessibility.feature` runs `@axe-core/playwright` against the home page and contact form, asserting **zero** WCAG 2 A/AA violations. Treat this as the contract: failures here are bugs, not warnings.
    - The `webServer` config builds with `--mode development` and serves via `vite preview`, so it does NOT depend on a real HubSpot token. Steps mock `/api/lead` with `page.route()`.
    - Generated specs land in `.features-gen/` (gitignored).
+   - playwright-bdd quirk: step callbacks must use object-destructuring on the first arg (`({ page }, foo)` or `({}, foo)`). `({}, ...)` is intentional when the step doesn't need `page`; the `no-empty-pattern` ESLint rule is disabled for `features/**`.
+   - `createBdd()` does NOT export `And` / `But` — Gherkin `And`/`But` steps reuse the previous keyword's registration. Always import `Given` / `When` / `Then` only.
+4. **CI**: every push and PR runs `lint + test + build`. The E2E job (browser + axe) runs only on push to `develop` / `main` / `release/*` to keep PR feedback fast. Failures upload the `playwright-report/` artifact.
 
 When adding a new feature: write the `.feature` first, then the unit tests, then the implementation. The Pages Function (`functions/api/lead.ts`) is fully covered by both unit tests and BDD scenarios — keep it that way.
+
+### Localization (i18n)
+
+`react-i18next` is wired up; English is the only shipped locale.
+
+- Init: `src/i18n/index.ts` loads `src/locales/en/common.json` synchronously and syncs `<html lang>` on `languageChanged`. Imported once from `src/main.tsx` (and re-imported in `src/test/setup.ts` so component tests resolve translations).
+- All user-visible strings live in `src/locales/<lang>/common.json`. Keys are namespaced: `nav.*`, `hero.*`, `services.*`, `trust.*`, `contact.*`, `footer.*`, `notfound.*`.
+- Use `useTranslation()` + `t("key")` for plain text. Use the `<Trans>` component when typographic emphasis (e.g. a colored span) splits a sentence — never split a translatable sentence across raw JSX siblings.
+- Lint-enforced: `eslint-plugin-i18next`'s `no-literal-string` runs at **error** severity over `src/**/*.{ts,tsx}` (with overrides for tests, `src/i18n/**`, and `src/components/ui/**`). Any new hardcoded JSX text or user-facing attribute (`alt`, `title`, `aria-label`, `placeholder`, `label`) **fails CI** until extracted to a key.
+- Zod `.min(1, "...")` / `.email("...")` messages are the **i18n key**, not English. The form translates them at render time (`setErrors` calls `t(v[0])`). Add the matching key under `contact.errors.*`.
+- Dates / numbers / currency: always use `Intl.DateTimeFormat` / `Intl.NumberFormat` with the user's locale — never hand-format. The footer year uses `new Date().getFullYear()` interpolated via `t("footer.copyright", { year })`.
+- Adding a new locale: drop a sibling JSON under `src/locales/<lang>/common.json`, add the code to `supportedLngs` in `src/i18n/index.ts`, and the `htmlTag` + `navigator` detector in that file will pick it up.
 
 ### Branching
 
