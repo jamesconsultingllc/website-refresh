@@ -43,6 +43,13 @@ jobs:
         run: npm test
 
       - name: Build (frontend + Pages Functions)
+        # CI build is a sanity check, not a deploy. Provide safe defaults for the
+        # %VITE_SITE_URL% / %VITE_ROBOTS% placeholders in index.html so Vite's HTML
+        # transform doesn't choke on undefined %TOKENS% (decodeURI on "%VI..." throws).
+        # The Deploy workflow overrides these per environment.
+        env:
+          VITE_SITE_URL: http://localhost
+          VITE_ROBOTS: noindex, nofollow
         run: npm run build
 
   e2e:
