@@ -1,0 +1,105 @@
+{
+  "skipLink": "Skip to main content",
+  "nav": {
+    "brand": "James Consulting",
+    "logoAlt": "James Consulting logo",
+    "services": "Services",
+    "whyUs": "Why us",
+    "contact": "Contact",
+    "getQuote": "Get a quote"
+  },
+  "hero": {
+    "tagline": "Local craft · Worldwide delivery",
+    "titleStart": "Software built ",
+    "titleEmphasis": "with you",
+    "titleEnd": ", not just for you.",
+    "subtitle": "From concept to deployment, we collaborate at every milestone — delivering secure, well-documented software that grows with your business.",
+    "ctaStart": "Start your project",
+    "ctaServices": "See our services",
+    "imageAlt": "James Consulting"
+  },
+  "services": {
+    "eyebrow": "What we do",
+    "title": "A small team, a wide range.",
+    "items": {
+      "custom": {
+        "title": "Custom Software",
+        "short": "Web apps, APIs, and integrations engineered from concept to deployment."
+      },
+      "security": {
+        "title": "Security & Audits",
+        "short": "OWASP-hardened code reviews, pen-testing, and remediation guidance."
+      },
+      "design": {
+        "title": "Design & UX",
+        "short": "Interfaces that are clean, accessible, and built around real users."
+      },
+      "strategy": {
+        "title": "Strategy",
+        "short": "Roadmaps and technical advisory to grow without the headaches."
+      }
+    }
+  },
+  "trust": {
+    "since": "Trusted since 2008",
+    "title": "Reliable software partners are hard to find. We aim to be yours.",
+    "points": {
+      "ownerLed": "Owner-led, US-based team",
+      "fixedScope": "Fixed-scope or retainer",
+      "documented": "Documented & maintainable code",
+      "secureA11y": "Security & accessibility by default"
+    }
+  },
+  "contact": {
+    "eyebrow": "Get in touch",
+    "titleStart": "Tell us about your ",
+    "titleEmphasis": "project.",
+    "subtitle": "Share a few details and we'll follow up within one business day with next steps and a clear scope.",
+    "fields": {
+      "firstname": "First name",
+      "lastname": "Last name",
+      "email": "Email",
+      "company": "Company",
+      "message": "What can we help with?",
+      "messagePlaceholder": "A short summary of your project or problem.",
+      "optional": "(optional)"
+    },
+    "errors": {
+      "firstnameRequired": "First name is required",
+      "lastnameRequired": "Last name is required",
+      "emailInvalid": "Enter a valid email"
+    },
+    "submit": {
+      "send": "Send message",
+      "sending": "Sending…"
+    },
+    "consent": "By submitting you agree to be contacted about your inquiry.",
+    "success": {
+      "title": "Message received.",
+      "body": "We've added you to our queue and will be in touch within one business day."
+    },
+    "toast": {
+      "successTitle": "Thanks!",
+      "successBody": "We'll be in touch within one business day.",
+      "errorTitle": "Couldn't send your message",
+      "errorBody": "Please try again, or email support@jamesconsulting.biz."
+    }
+  },
+  "footer": {
+    "copyright": "© {{year}} James Consulting LLC",
+    "services": "Services",
+    "contact": "Contact",
+    "socialLabel": "Social media",
+    "socialLinkAria": "James Consulting on {{name}}",
+    "social": {
+      "linkedin": "LinkedIn",
+      "facebook": "Facebook",
+      "x": "X"
+    }
+  },
+  "notfound": {
+    "code": "404",
+    "message": "Oops! Page not found",
+    "home": "Return to Home"
+  }
+}
