@@ -1,6 +1,6 @@
 import { useState, cloneElement, isValidElement } from "react";
 import { z } from "zod";
-import { Shield, Code2, Layout, TrendingUp, CheckCircle2, Star, ArrowRight, Loader2 } from "lucide-react";
+import { Shield, Code2, Layout, TrendingUp, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -8,11 +8,8 @@ import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
 import logo from "@/assets/jc-logo.png";
 
-// Replace with your deployed Cloudflare Worker URL.
-// You can also set VITE_HUBSPOT_WORKER_URL in your environment.
-const WORKER_URL =
-  (import.meta.env.VITE_HUBSPOT_WORKER_URL as string | undefined) ??
-  "https://YOUR-WORKER.workers.dev/lead";
+// Same-origin Pages Function endpoint. POST /api/lead.
+const WORKER_URL = "/api/lead";
 
 const leadSchema = z.object({
   firstname: z.string().trim().min(1, "First name is required").max(80),
@@ -30,10 +27,10 @@ const SERVICES = [
 ];
 
 const TRUST_POINTS = [
-  "BBB Accredited business",
   "Owner-led, US-based team",
   "Fixed-scope or retainer",
   "Documented & maintainable code",
+  "Security & accessibility by default",
 ];
 
 const Index = () => {
@@ -80,8 +77,8 @@ const Hero = () => (
   <section id="top" className="px-6 py-20 lg:py-28 max-w-6xl mx-auto grid grid-cols-12 gap-10 items-center">
     <div className="col-span-12 lg:col-span-7">
       <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent text-accent-foreground text-xs font-medium mb-5">
-        <span className="size-1.5 rounded-full bg-primary" />
-        BBB Accredited · Arlington, TX
+        <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+        Local craft · Worldwide delivery
       </div>
       <h1 className="text-4xl md:text-6xl font-semibold tracking-tight leading-[1.05] text-balance">
         Software built <span className="text-primary">with you</span>, not just for you.
@@ -203,7 +200,7 @@ const Contact = () => {
       // user-facing message; transient errors are observable in network tab.
       toast({
         title: "Couldn't send your message",
-        description: "Please try again, or email hello@jamesconsulting.com.",
+        description: "Please try again, or email support@jamesconsulting.biz.",
         variant: "destructive",
       });
     } finally {
@@ -327,6 +324,24 @@ const Field = ({
   );
 };
 
+const XIcon = ({ className, ...props }: React.SVGProps<SVGSVGElement>) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+    {...props}
+  >
+    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+  </svg>
+);
+
+const SOCIAL_LINKS = [
+  { name: "LinkedIn", href: "https://www.linkedin.com/company/james-consulting-llc", Icon: Linkedin, color: "#0A66C2" },
+  { name: "Facebook", href: "https://www.facebook.com/jamesconsultingllc/", Icon: Facebook, color: "#1877F2" },
+  { name: "X", href: "https://x.com/JamesConsultin2", Icon: XIcon, color: "#000000" },
+];
+
 const Footer = () => (
   <footer className="border-t border-border px-6 py-10">
     <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-muted-foreground">
@@ -338,6 +353,22 @@ const Footer = () => (
         <a href="#services" className="hover:text-foreground transition-colors">Services</a>
         <a href="#contact" className="hover:text-foreground transition-colors">Contact</a>
       </div>
+      <ul className="flex items-center gap-2" aria-label="Social media">
+        {SOCIAL_LINKS.map(({ name, href, Icon, color }) => (
+          <li key={name}>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`James Consulting on ${name}`}
+              style={{ ["--c" as string]: color }}
+              className="inline-flex size-9 items-center justify-center rounded-full border border-[var(--c)] bg-[var(--c)] text-white transition-colors hover:bg-white hover:text-[var(--c)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c)]"
+            >
+              <Icon aria-hidden="true" className="size-4" />
+            </a>
+          </li>
+        ))}
+      </ul>
     </div>
   </footer>
 );
