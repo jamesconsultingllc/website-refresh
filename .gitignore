@@ -35,3 +35,10 @@ dist-ssr
 .env.local
 .env.*.local
 !.env.example
+
+# Playwright + playwright-bdd
+/test-results/
+/playwright-report/
+/playwright/.cache/
+.features-gen/
+/cucumber-report/
