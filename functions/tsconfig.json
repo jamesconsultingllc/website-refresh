@@ -1,5 +1,6 @@
 {
   "extends": "../tsconfig.json",
+  "references": [],
   "compilerOptions": {
     "lib": ["ES2022", "WebWorker"],
     "types": ["@cloudflare/workers-types"],
