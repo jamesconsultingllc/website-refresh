@@ -48,6 +48,22 @@ function validateOptionalString(v: unknown, max: number): "ok" | "invalid" | "to
   return "ok";
 }
 
+/**
+ * Validate a REQUIRED string field. Returns:
+ *   "ok"        — non-empty string within `max` characters
+ *   "required"  — missing / null / empty / whitespace-only
+ *   "invalid"   — present but the wrong type (not a string)
+ *   "too_long"  — string that exceeds `max` characters (after trimming)
+ */
+function validateRequiredString(v: unknown, max: number): "ok" | "required" | "invalid" | "too_long" {
+  if (v === undefined || v === null) return "required";
+  if (typeof v !== "string") return "invalid";
+  const trimmed = v.trim();
+  if (trimmed.length === 0) return "required";
+  if (trimmed.length > max) return "too_long";
+  return "ok";
+}
+
 // Security response headers applied to every response.
 function securityHeaders(): HeadersInit {
   return {
@@ -153,11 +169,12 @@ async function associateContactToCompany(
   companyId: string,
 ): Promise<boolean> {
   // v4 default-association endpoint — creates the standard primary
-  // contact↔company labels in one call.
+  // contact↔company labels in one call. NOTE: object type segments are
+  // PLURAL (`contacts`/`companies`); the singular form 404s.
   //   https://developers.hubspot.com/docs/api-reference/crm-associations-v4/associations
   const url =
-    `${HUBSPOT_BASE}/crm/v4/objects/contact/${encodeURIComponent(contactId)}` +
-    `/associations/default/company/${encodeURIComponent(companyId)}`;
+    `${HUBSPOT_BASE}/crm/v4/objects/contacts/${encodeURIComponent(contactId)}` +
+    `/associations/default/companies/${encodeURIComponent(companyId)}`;
   const res = await fetch(url, {
     method: "PUT",
     headers: { Authorization: `Bearer ${token}` },
@@ -219,13 +236,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   //   invalid    — present but not a valid value (e.g. malformed email, wrong type)
   //   too_long   — exceeds the per-field length cap
   const fieldErrors: Record<string, string> = {};
-  if (!isNonEmptyString(body.firstname, 80)) fieldErrors.firstname = "required";
-  if (!isNonEmptyString(body.lastname, 80)) fieldErrors.lastname = "required";
-  if (typeof body.email !== "string" || body.email.trim().length === 0) {
+
+  const firstnameResult = validateRequiredString(body.firstname, 80);
+  if (firstnameResult !== "ok") fieldErrors.firstname = firstnameResult;
+  const lastnameResult = validateRequiredString(body.lastname, 80);
+  if (lastnameResult !== "ok") fieldErrors.lastname = lastnameResult;
+
+  // Normalize email once: trim if it's a string, otherwise leave unchanged so
+  // the type/empty checks below can correctly classify the failure.
+  const email = typeof body.email === "string" ? body.email.trim() : body.email;
+  if (typeof email !== "string" || email.length === 0) {
     fieldErrors.email = "required";
-  } else if (!isEmail(body.email)) {
+  } else if (!isEmail(email)) {
     fieldErrors.email = "invalid";
   }
+
   const companyResult = validateOptionalString(body.company, 120);
   if (companyResult !== "ok") fieldErrors.company = companyResult;
   const messageResult = validateOptionalString(body.message, 1000);
@@ -239,10 +264,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(500, { error: "server_misconfigured" });
   }
 
+  // After validation passes, all required fields are guaranteed strings.
   const properties: Record<string, string> = {
     firstname: (body.firstname as string).trim(),
     lastname: (body.lastname as string).trim(),
-    email: (body.email as string).trim(),
+    email: email as string,
   };
   if (isNonEmptyString(body.company, 120)) properties.company = (body.company as string).trim();
   if (isNonEmptyString(body.message, 1000)) properties.message = (body.message as string).trim();

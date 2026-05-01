@@ -145,6 +145,40 @@ describe("POST /api/lead — request validation", () => {
     expect(body.fieldErrors.company).toBe("too_long");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("rejects a non-string required field with code 'invalid' (not 'required')", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, firstname: 12345 }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { fieldErrors: Record<string, string> };
+    expect(body.fieldErrors.firstname).toBe("invalid");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an over-length required field with code 'too_long' (not 'required')", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, lastname: "x".repeat(81) }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { fieldErrors: Record<string, string> };
+    expect(body.fieldErrors.lastname).toBe("too_long");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a whitespace-padded valid email and forwards the trimmed value to HubSpot", async () => {
+    queue({ status: 201, _json: { id: "111" } });
+    const res = await handler({
+      request: mkReq({ ...VALID, email: "  ada@analytical.engine\t\n", company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(200);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as { properties: { email: string } };
+    expect(sent.properties.email).toBe("ada@analytical.engine");
+  });
 });
 
 describe("POST /api/lead — server configuration", () => {
