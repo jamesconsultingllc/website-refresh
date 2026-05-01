@@ -3,25 +3,76 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <!-- Favicons (matches https://github.com/jamesconsultingllc/jc-ui-web) -->
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/android-icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="57x57" href="/apple-icon-57x57.png" />
+    <link rel="apple-touch-icon" sizes="60x60" href="/apple-icon-60x60.png" />
+    <link rel="apple-touch-icon" sizes="72x72" href="/apple-icon-72x72.png" />
+    <link rel="apple-touch-icon" sizes="76x76" href="/apple-icon-76x76.png" />
+    <link rel="apple-touch-icon" sizes="114x114" href="/apple-icon-114x114.png" />
+    <link rel="apple-touch-icon" sizes="120x120" href="/apple-icon-120x120.png" />
+    <link rel="apple-touch-icon" sizes="144x144" href="/apple-icon-144x144.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/apple-icon-152x152.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-icon-180x180.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="msapplication-TileColor" content="#ffffff" />
+    <meta name="msapplication-TileImage" content="/ms-icon-144x144.png" />
+    <meta name="msapplication-config" content="/browserconfig.xml" />
+    <meta name="theme-color" content="#ffffff" />
+
     <title>James Consulting — Software Engineering, Security & Design</title>
     <meta name="description" content="James Consulting builds secure, OWASP-hardened software from concept to deployment. Creative concept, interface design, security, and business solutions." />
     <meta name="author" content="James Consulting LLC" />
+    <meta name="robots" content="%VITE_ROBOTS%" />
+    <link rel="canonical" href="%VITE_SITE_URL%/" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Cormorant+Garamond:ital,wght@0,300;0,500;1,300&family=Plus+Jakarta+Sans:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500;700&family=Space+Grotesk:wght@400;500;600;700&family=Instrument+Serif&display=swap" rel="stylesheet" />
 
+    <!-- Open Graph (Facebook, LinkedIn, Slack, iMessage, IG DMs/Stories) -->
     <meta property="og:title" content="James Consulting — Software Engineering, Security & Design" />
     <meta property="og:description" content="From inception to implementation. Secure, OWASP-hardened software built alongside our clients." />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta property="og:url" content="%VITE_SITE_URL%/" />
+    <meta property="og:site_name" content="James Consulting" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:image" content="%VITE_SITE_URL%/facebook.png" />
+    <meta property="og:image:width" content="1536" />
+    <meta property="og:image:height" content="1024" />
+    <meta property="og:image:alt" content="James Consulting — Software Engineering, Security & Design" />
 
+    <!-- X / Twitter -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@Lovable" />
-    <meta name="twitter:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta name="twitter:site" content="@JamesConsultin2" />
+    <meta name="twitter:title" content="James Consulting — Software Engineering, Security & Design" />
+    <meta name="twitter:description" content="From inception to implementation. Secure, OWASP-hardened software built alongside our clients." />
+    <meta name="twitter:image" content="%VITE_SITE_URL%/x.png" />
+
+    <!-- Structured data: Organization (boosts knowledge-panel + branded SERP) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      "name": "James Consulting LLC",
+      "url": "%VITE_SITE_URL%/",
+      "logo": "%VITE_SITE_URL%/android-icon-192x192.png",
+      "description": "Secure, OWASP-hardened software built from concept to deployment.",
+      "sameAs": [
+        "https://www.linkedin.com/company/james-consulting-llc",
+        "https://www.facebook.com/jamesconsultingllc/",
+        "https://x.com/JamesConsultin2"
+      ]
+    }
+    </script>
 
     <!-- Start of HubSpot Embed Code -->
-    <script type="text/javascript" id="hs-script-loader" async defer src="//js-na2.hs-scripts.com/22532612.js"></script>
+    <script type="text/javascript" id="hs-script-loader" async defer src="https://js-na2.hs-scripts.com/22532612.js"></script>
     <!-- End of HubSpot Embed Code -->
   </head>
 

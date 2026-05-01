@@ -1,0 +1,112 @@
+name: Deploy
+
+# Deploys the SPA + Pages Functions to Cloudflare Pages.
+#
+# Branch → Pages env mapping:
+#   main         → Production
+#   develop      → Preview (alias: develop.<project>.pages.dev)
+#   release/**   → Preview (alias: release-<name>.<project>.pages.dev)
+#   feature/**   → Preview (alias: <slug>.<project>.pages.dev) — manual dispatch only
+#
+# Required GitHub repository secrets (Settings → Secrets → Actions):
+#   CLOUDFLARE_API_TOKEN     — token with "Pages: Edit"
+#   CLOUDFLARE_ACCOUNT_ID    — your Cloudflare account ID
+#
+# Required GitHub repository variables (Settings → Variables → Actions):
+#   PAGES_PROJECT_NAME       — Cloudflare Pages project name (e.g. "jc-website")
+#
+# Required GitHub environment variables (Settings → Environments → {dev,staging,prod} → Variables):
+#   VITE_SITE_URL            — public site URL for that environment.
+#                              dev     → e.g. https://develop.jc-website-380.pages.dev
+#                              staging → e.g. https://staging.jc-website-380.pages.dev
+#                              prod    → https://www.jamesconsulting.biz
+#                              The `environment:` field on the deploy job auto-selects
+#                              the right scope, so the workflow only ever references
+#                              `vars.VITE_SITE_URL` once.
+#
+# Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN) are NOT managed by this workflow.
+# Push them once per scope, manually:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
+#   (you'll be prompted to choose Production or Preview — push to both)
+
+on:
+  push:
+    branches: [main, develop, "release/**"]
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [dev, staging, prod]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-env:
+    name: Resolve target env
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "target=${{ inputs.target_env }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "target=prod" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+            echo "target=dev" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.ref }}" == refs/heads/release/* ]]; then
+            echo "target=staging" >> "$GITHUB_OUTPUT"
+          else
+            echo "No env mapping for ref ${{ github.ref }}"; exit 1
+          fi
+
+  pages:
+    name: Deploy Pages (${{ needs.resolve-env.outputs.target }})
+    needs: resolve-env
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Resolve frontend env vars
+        id: vars
+        # VITE_SITE_URL is environment-scoped (dev/staging/prod each define their own);
+        # only the robots policy varies by branch, so we set it inline here.
+        run: |
+          case "${{ needs.resolve-env.outputs.target }}" in
+            prod) echo "robots=index, follow"     >> "$GITHUB_OUTPUT" ;;
+            *)    echo "robots=noindex, nofollow" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Build frontend (with Pages Functions in functions/)
+        env:
+          VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
+          VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # --branch controls Pages env routing: `main` deploys to Production,
+          # everything else creates a Preview alias at <branch>.<project>.pages.dev.
+          command: >-
+            pages deploy dist
+            --project-name=${{ vars.PAGES_PROJECT_NAME }}
+            --branch=${{ github.ref_name }}

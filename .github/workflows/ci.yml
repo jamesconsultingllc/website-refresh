@@ -1,0 +1,133 @@
+name: CI
+
+# Runs on every push and PR. Validates lint, types, tests, and a production build.
+# E2E (playwright-bdd + axe) runs only on push to develop/main to keep PR feedback fast.
+# Deploys are handled by deploy.yml (which runs after this on push events).
+
+on:
+  push:
+    branches: [main, develop, "release/**"]
+    paths-ignore: &docs-ignore
+      - "**/*.md"
+      - "LICENSE"
+      - ".gitignore"
+      - ".github/copilot-instructions.md"
+      - "**/.env.example"
+      - ".vscode/**"
+  pull_request:
+    branches: [main, develop, "release/**"]
+    paths-ignore: *docs-ignore
+
+# Cancel superseded runs on the same ref to save minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  build:
+    name: Lint · Test · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # `npm ci` is the deterministic install for CI — fails if package-lock.json
+      # is out of sync rather than silently rewriting it.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (ESLint + jsx-a11y + i18next/no-literal-string)
+        run: npm run lint
+
+      # Typecheck both the app (tsconfig.app.json) and the Cloudflare Pages
+      # Functions (functions/tsconfig.json). Keeps the "validates ... types"
+      # claim in the workflow header honest.
+      - name: Typecheck (tsc --noEmit)
+        run: npm run typecheck
+
+      - name: Test (Vitest unit + vitest-cucumber BDD)
+        run: npm run test:ci
+
+      # Renders a per-test inline report on the PR check (via JUnit XML).
+      # `if: always()` so failed tests still produce the report.
+      - name: Publish test report
+        if: always()
+        uses: dorny/test-reporter@v1
+        with:
+          name: Vitest Results
+          path: test-results/junit.xml
+          reporter: jest-junit
+          fail-on-error: false
+
+      - name: Upload test results (JUnit XML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-junit
+          path: test-results/junit.xml
+          retention-days: 7
+
+      - name: Build (frontend + Pages Functions)
+        # CI build is a sanity check, not a deploy. Provide safe defaults for the
+        # %VITE_SITE_URL% / %VITE_ROBOTS% placeholders in index.html so Vite's HTML
+        # transform doesn't choke on undefined %TOKENS% (decodeURI on "%VI..." throws).
+        # The Deploy workflow overrides these per environment.
+        env:
+          VITE_SITE_URL: http://localhost
+          VITE_ROBOTS: noindex, nofollow
+        run: npm run build
+
+  e2e:
+    name: E2E · Playwright-BDD + axe
+    # Only on push to integration branches — keeps PRs fast. Local devs can run
+    # `npm run test:e2e` against the same suite.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Cache the Playwright browser binaries to avoid the ~150MB download every run.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright (chromium + system deps)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright system deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Run E2E (playwright-bdd + axe-core)
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
