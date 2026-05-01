@@ -108,6 +108,17 @@ describe("POST /api/lead — request validation", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("rejects a non-string email (wrong type) with code 'invalid'", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, email: 123 }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { fieldErrors: Record<string, string> };
+    expect(body.fieldErrors.email).toBe("invalid");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("treats a whitespace-only optional field as not provided (no fieldError)", async () => {
     queue({ status: 201, _json: { id: "111" } });
     const res = await handler({

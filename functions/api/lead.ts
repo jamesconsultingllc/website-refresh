@@ -264,9 +264,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   // Normalize email once: trim if it's a string, otherwise leave unchanged so
   // the type/empty checks below can correctly classify the failure.
+  //   missing / null / empty / whitespace-only  -> "required"
+  //   present but wrong type (e.g. number)      -> "invalid"
+  //   present string but malformed              -> "invalid"
   const email = typeof body.email === "string" ? body.email.trim() : body.email;
-  if (typeof email !== "string" || email.length === 0) {
+  if (email === undefined || email === null || email === "") {
     fieldErrors.email = "required";
+  } else if (typeof email !== "string") {
+    fieldErrors.email = "invalid";
   } else if (!isEmail(email)) {
     fieldErrors.email = "invalid";
   }

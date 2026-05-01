@@ -48,6 +48,12 @@ jobs:
       - name: Lint (ESLint + jsx-a11y + i18next/no-literal-string)
         run: npm run lint
 
+      # Typecheck both the app (tsconfig.app.json) and the Cloudflare Pages
+      # Functions (functions/tsconfig.json). Keeps the "validates ... types"
+      # claim in the workflow header honest.
+      - name: Typecheck (tsc --noEmit)
+        run: npm run typecheck
+
       - name: Test (Vitest unit + vitest-cucumber BDD)
         run: npm run test:ci
 

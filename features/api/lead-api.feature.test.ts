@@ -1,5 +1,5 @@
 /**
- * BDD step bindings for ../features/lead-api.feature.
+ * BDD step bindings for ./lead-api.feature.
  *
  * These scenarios exercise the same Cloudflare Pages Function as `functions/api/lead.test.ts`,
  * but at a "user story" level of abstraction. The unit test file remains the source of truth
