@@ -97,13 +97,17 @@ Then("no network request is made", async ({ page, apiCalls }) => {
   // Deterministic: wait for a /api/lead request that we expect to never happen.
   // `waitForRequest` resolves on a matching request or rejects on timeout — we
   // only swallow the timeout (the "no request" path) and re-throw anything else.
+  // If `waitForRequest` resolves, a request *was* observed and the step must fail.
+  let requestObserved = false;
   try {
     await page.waitForRequest("**/api/lead", { timeout: 300 });
+    requestObserved = true;
   } catch (err) {
     if (!(err instanceof Error) || !/Timeout .* exceeded/i.test(err.message)) {
       throw err;
     }
   }
+  expect(requestObserved).toBe(false);
   expect(apiCalls).toHaveLength(0);
 });
 
