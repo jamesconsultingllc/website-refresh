@@ -228,6 +228,15 @@ describe("POST /api/lead — happy path", () => {
       "lastname",
       "message",
     ]);
+
+    // v4 association call -- documented form with explicit HUBSPOT_DEFINED type id 1
+    // (Primary). Pinning the URL guards against regressions to the deprecated
+    // `/default/` shorthand or the singular `/contact/.../company/` form.
+    const [assocUrl, assocInit] = fetchMock.mock.calls[3] as [string, RequestInit];
+    expect(assocUrl).toBe(
+      "https://api.hubapi.com/crm/v4/objects/contacts/111/associations/companies/222/1",
+    );
+    expect(assocInit.method).toBe("PUT");
   });
 
   it("ignores attacker-controlled extra fields (no spread of input into HubSpot properties)", async () => {

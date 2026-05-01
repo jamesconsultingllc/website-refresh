@@ -168,13 +168,18 @@ async function associateContactToCompany(
   contactId: string,
   companyId: string,
 ): Promise<boolean> {
-  // v4 default-association endpoint — creates the standard primary
-  // contact↔company labels in one call. NOTE: object type segments are
-  // PLURAL (`contacts`/`companies`); the singular form 404s.
-  //   https://developers.hubspot.com/docs/api-reference/crm-associations-v4/associations
+  // v4 association endpoint with an explicit HUBSPOT_DEFINED type id.
+  //   PUT /crm/v4/objects/contacts/{contactId}/associations/companies/{companyId}/{typeId}
+  // - Object type segments are PLURAL (`contacts`/`companies`); singular 404s.
+  // - typeId 1 = "Primary" company (the contact's main employer; sets
+  //   `associatedcompanyid`). The legacy `/default/` shorthand still works at
+  //   time of writing but is deprecated; this is the documented stable form.
+  //   https://developers.hubspot.com/docs/api-reference/latest/crm/associations
+  const PRIMARY_CONTACT_TO_COMPANY_TYPE_ID = 1;
   const url =
     `${HUBSPOT_BASE}/crm/v4/objects/contacts/${encodeURIComponent(contactId)}` +
-    `/associations/default/companies/${encodeURIComponent(companyId)}`;
+    `/associations/companies/${encodeURIComponent(companyId)}` +
+    `/${PRIMARY_CONTACT_TO_COMPANY_TYPE_ID}`;
   const res = await fetch(url, {
     method: "PUT",
     headers: { Authorization: `Bearer ${token}` },
