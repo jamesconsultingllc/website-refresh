@@ -107,6 +107,44 @@ describe("POST /api/lead — request validation", () => {
     expect(body.fieldErrors.email).toBe("invalid");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("treats a whitespace-only optional field as not provided (no fieldError)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
+    const res = await handler({
+      request: mkReq({ ...VALID, company: "   ", message: "\t\n " }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(200);
+    // Only the contact create — no company link (company was treated as empty).
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as { properties: Record<string, unknown> };
+    expect(sent.properties).not.toHaveProperty("company");
+    expect(sent.properties).not.toHaveProperty("message");
+  });
+
+  it("rejects a non-string optional field with code 'invalid' (not 'too_long')", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, company: 12345 }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; fieldErrors: Record<string, string> };
+    expect(body.error).toBe("validation_failed");
+    expect(body.fieldErrors.company).toBe("invalid");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an over-length optional field with code 'too_long'", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, company: "x".repeat(121) }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { fieldErrors: Record<string, string> };
+    expect(body.fieldErrors.company).toBe("too_long");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/lead — server configuration", () => {

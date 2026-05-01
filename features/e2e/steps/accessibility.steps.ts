@@ -1,8 +1,9 @@
 import { expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { createBdd } from "playwright-bdd";
+import { test } from "./fixtures";
 
-const { Given, Then } = createBdd();
+const { Given, Then } = createBdd(test);
 
 Given("the home page is loaded", async ({ page }) => {
   await page.goto("/");

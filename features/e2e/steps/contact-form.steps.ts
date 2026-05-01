@@ -3,17 +3,19 @@
  *
  * These run against a real browser (via `npx vite preview`) and intercept /api/lead
  * with `page.route()` so we don't depend on a HubSpot token at E2E time.
+ *
+ * Per-scenario state (the `apiCalls` recorder) is provided as a Playwright
+ * fixture rather than module-level state. Playwright fixtures are instantiated
+ * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
+ * never share or race on the call log.
  */
 import { expect } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
+import { test } from "./fixtures";
 
-const { Given, When, Then, Before } = createBdd();
-
-// Tracks whether /api/lead was hit during a scenario. Reset per scenario via Before hook.
-const calls: { url: string; method: string; postData: string | null; contentType: string | null }[] = [];
+const { Given, When, Then, Before } = createBdd(test);
 
 Before(async ({ page }) => {
-  calls.length = 0;
   // Default: don't intercept anything. Each scenario opts in via a Given step.
   await page.unrouteAll({ behavior: "wait" }).catch(() => undefined);
 });
@@ -23,10 +25,10 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
   await expect(page.getByRole("heading", { name: /tell us about your project/i })).toBeVisible();
 });
 
-Given("the lead endpoint will return ok", async ({ page }) => {
+Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
   await page.route("**/api/lead", async (route) => {
     const req = route.request();
-    calls.push({
+    apiCalls.push({
       url: req.url(),
       method: req.method(),
       postData: req.postData(),
@@ -40,10 +42,10 @@ Given("the lead endpoint will return ok", async ({ page }) => {
   });
 });
 
-Given("the lead endpoint cannot be reached", async ({ page }) => {
+Given("the lead endpoint cannot be reached", async ({ page, apiCalls }) => {
   await page.route("**/api/lead", async (route) => {
     const req = route.request();
-    calls.push({
+    apiCalls.push({
       url: req.url(),
       method: req.method(),
       postData: null,
@@ -53,10 +55,10 @@ Given("the lead endpoint cannot be reached", async ({ page }) => {
   });
 });
 
-Given("the lead endpoint returns HTTP 500", async ({ page }) => {
+Given("the lead endpoint returns HTTP 500", async ({ page, apiCalls }) => {
   await page.route("**/api/lead", async (route) => {
     const req = route.request();
-    calls.push({
+    apiCalls.push({
       url: req.url(),
       method: req.method(),
       postData: null,
@@ -91,10 +93,10 @@ When("I press the Send message button", async ({ page }) => {
   await page.getByRole("button", { name: /send message/i }).click();
 });
 
-Then("no network request is made", async () => {
+Then("no network request is made", async ({ apiCalls }) => {
   // Give the (intentional) submit handler a tick to no-op.
   await new Promise((r) => setTimeout(r, 100));
-  expect(calls).toHaveLength(0);
+  expect(apiCalls).toHaveLength(0);
 });
 
 Then("every required field is marked aria-invalid", async ({ page }) => {
@@ -114,16 +116,16 @@ Then('the email field\'s described-by error reads {string}', async ({ page }, ex
   await expect(page.locator("#email-error")).toHaveText(new RegExp(expected, "i"));
 });
 
-Then('exactly one POST is sent to {string}', async ({}, urlSuffix: string) => {
-  expect(calls.filter((c) => c.method === "POST" && c.url.endsWith(urlSuffix))).toHaveLength(1);
+Then('exactly one POST is sent to {string}', async ({ apiCalls }, urlSuffix: string) => {
+  expect(apiCalls.filter((c) => c.method === "POST" && c.url.endsWith(urlSuffix))).toHaveLength(1);
 });
 
-Then('the request Content-Type is {string}', async ({}, expectedContentType: string) => {
-  expect(calls).toHaveLength(1);
+Then('the request Content-Type is {string}', async ({ apiCalls }, expectedContentType: string) => {
+  expect(apiCalls).toHaveLength(1);
   // Real header assertion — the body still needs to be valid JSON to back up the contract.
-  const actual = calls[0].contentType ?? "";
+  const actual = apiCalls[0].contentType ?? "";
   expect(actual.toLowerCase()).toContain(expectedContentType.toLowerCase());
-  expect(() => JSON.parse(calls[0].postData ?? "")).not.toThrow();
+  expect(() => JSON.parse(apiCalls[0].postData ?? "")).not.toThrow();
 });
 
 Then("the form shows a success confirmation", async ({ page }) => {

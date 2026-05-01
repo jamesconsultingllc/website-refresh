@@ -32,6 +32,22 @@ const isNonEmptyString = (v: unknown, max = 1000): v is string =>
 const isEmail = (v: unknown): v is string =>
   typeof v === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) && v.length <= 200;
 
+/**
+ * Validate an OPTIONAL string field. Returns:
+ *   "ok"        — field is absent / empty / whitespace-only (treat as not provided)
+ *   "ok"        — field is a non-empty string within `max` characters
+ *   "invalid"   — field is present but the wrong type (not a string)
+ *   "too_long"  — field is a string that exceeds `max` characters (after trimming)
+ */
+function validateOptionalString(v: unknown, max: number): "ok" | "invalid" | "too_long" {
+  if (v === undefined || v === null) return "ok";
+  if (typeof v !== "string") return "invalid";
+  const trimmed = v.trim();
+  if (trimmed.length === 0) return "ok";
+  if (trimmed.length > max) return "too_long";
+  return "ok";
+}
+
 // Security response headers applied to every response.
 function securityHeaders(): HeadersInit {
   return {
@@ -200,7 +216,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // Stable, translation-friendly error codes. The UI maps these to localized
   // strings so the API stays language-neutral.
   //   required   — empty / missing
-  //   invalid    — present but not a valid value (e.g. malformed email)
+  //   invalid    — present but not a valid value (e.g. malformed email, wrong type)
   //   too_long   — exceeds the per-field length cap
   const fieldErrors: Record<string, string> = {};
   if (!isNonEmptyString(body.firstname, 80)) fieldErrors.firstname = "required";
@@ -210,10 +226,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   } else if (!isEmail(body.email)) {
     fieldErrors.email = "invalid";
   }
-  if (body.company !== undefined && body.company !== "" && !isNonEmptyString(body.company, 120))
-    fieldErrors.company = "too_long";
-  if (body.message !== undefined && body.message !== "" && !isNonEmptyString(body.message, 1000))
-    fieldErrors.message = "too_long";
+  const companyResult = validateOptionalString(body.company, 120);
+  if (companyResult !== "ok") fieldErrors.company = companyResult;
+  const messageResult = validateOptionalString(body.message, 1000);
+  if (messageResult !== "ok") fieldErrors.message = messageResult;
 
   if (Object.keys(fieldErrors).length > 0) {
     return json(400, { error: "validation_failed", fieldErrors });
