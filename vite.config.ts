@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
   // `npm run dev` / `npm run build` work without a local .env file. Vite's
   // HTML transform calls decodeURI on URL attributes; an unresolved literal
   // like `%VITE_SITE_URL%` would otherwise throw.
-  const env = loadEnv(mode, process.cwd(), "");
+  const env = loadEnv(mode, process.cwd(), "VITE_");
   process.env.VITE_SITE_URL =
     env.VITE_SITE_URL ?? process.env.VITE_SITE_URL ?? "http://localhost:8080";
   process.env.VITE_ROBOTS =
