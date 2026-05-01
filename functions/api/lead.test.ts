@@ -179,6 +179,30 @@ describe("POST /api/lead — request validation", () => {
     const sent = JSON.parse(init.body as string) as { properties: { email: string } };
     expect(sent.properties.email).toBe("ada@analytical.engine");
   });
+
+  // Regression: the optional-field validators trim before measuring length, but
+  // the `isNonEmptyString` guard used when BUILDING the HubSpot payload also
+  // needs to compare trimmed length. Otherwise a value with surrounding
+  // whitespace whose trimmed length fits would pass validation and then be
+  // silently dropped from `properties`.
+  it("does not silently drop optional fields whose untrimmed length exceeds the cap but trimmed length fits", async () => {
+    queue(
+      { status: 201, _json: { id: "111" } },                  // POST contacts
+      { status: 200, _json: { results: [] } },                // companies search
+      { status: 201, _json: { id: "222" } },                  // POST companies
+      { status: 204 },                                        // PUT v4 association
+    );
+    // 119 trimmed chars (within cap=120) but 121 raw chars including whitespace.
+    const padded = "  " + "x".repeat(119);
+    const res = await handler({
+      request: mkReq({ ...VALID, company: padded }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+    expect(res.status).toBe(200);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as { properties: Record<string, string> };
+    expect(sent.properties.company).toBe("x".repeat(119));
+  });
 });
 
 describe("POST /api/lead — server configuration", () => {

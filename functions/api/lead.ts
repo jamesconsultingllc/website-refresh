@@ -26,11 +26,26 @@ interface LeadBody {
   message?: unknown;
 }
 
-const isNonEmptyString = (v: unknown, max = 1000): v is string =>
-  typeof v === "string" && v.trim().length > 0 && v.length <= max;
+// Strict, narrow validators. We deliberately avoid `any` and never spread
+// untrusted input into HubSpot payloads (mass-assignment defense).
+//
+// IMPORTANT: length checks compare the TRIMMED string. `validateOptionalString`/
+// `validateRequiredString` below also trim before measuring, and the place we
+// build `properties` always writes `(value as string).trim()`. Comparing the
+// untrimmed `v.length` here would let a value pass validation (trimmed length
+// fits) and then be silently dropped by `isNonEmptyString` because the raw
+// length exceeds `max` — a behavior change Copilot flagged in PR review.
+const isNonEmptyString = (v: unknown, max = 1000): v is string => {
+  if (typeof v !== "string") return false;
+  const trimmed = v.trim();
+  return trimmed.length > 0 && trimmed.length <= max;
+};
 
-const isEmail = (v: unknown): v is string =>
-  typeof v === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) && v.length <= 200;
+const isEmail = (v: unknown): v is string => {
+  if (typeof v !== "string") return false;
+  const trimmed = v.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) && trimmed.length <= 200;
+};
 
 /**
  * Validate an OPTIONAL string field. Returns:

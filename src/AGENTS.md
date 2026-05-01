@@ -207,7 +207,7 @@ Cloudflare Pages Function exporting `onRequestPost: PagesFunction<Env>`. Endpoin
 
 1. Creates a HubSpot CRM v3 contact (`POST https://api.hubapi.com/crm/v3/objects/contacts`).
 2. On `409` (duplicate), parses the existing contact ID from the error message (`/Existing ID:\s*(\d+)/`) and proceeds.
-3. If `company` was provided, searches for an existing company by domain (derived from the email), creates one if missing, then associates the contact to the company via type `279` (Primary).
+3. If `company` was provided, searches for an existing company by domain (derived from the email), creates one if missing, then associates the contact to the company via the v4 association URL with HubSpot-defined type id `1` ("Primary" contact↔company; sets `associatedcompanyid`).
 
 Required bindings on Pages: secret `HUBSPOT_PRIVATE_APP_TOKEN` (scopes `crm.objects.contacts.write`, `crm.objects.companies.read`, `crm.objects.companies.write`). Pages env scopes are **Production** + **Preview** — push the secret to both:
 
