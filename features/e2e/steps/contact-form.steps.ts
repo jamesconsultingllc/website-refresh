@@ -93,9 +93,17 @@ When("I press the Send message button", async ({ page }) => {
   await page.getByRole("button", { name: /send message/i }).click();
 });
 
-Then("no network request is made", async ({ apiCalls }) => {
-  // Give the (intentional) submit handler a tick to no-op.
-  await new Promise((r) => setTimeout(r, 100));
+Then("no network request is made", async ({ page, apiCalls }) => {
+  // Deterministic: wait for a /api/lead request that we expect to never happen.
+  // `waitForRequest` resolves on a matching request or rejects on timeout — we
+  // only swallow the timeout (the "no request" path) and re-throw anything else.
+  try {
+    await page.waitForRequest("**/api/lead", { timeout: 300 });
+  } catch (err) {
+    if (!(err instanceof Error) || !/Timeout .* exceeded/i.test(err.message)) {
+      throw err;
+    }
+  }
   expect(apiCalls).toHaveLength(0);
 });
 
