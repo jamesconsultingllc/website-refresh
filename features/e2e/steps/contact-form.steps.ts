@@ -10,7 +10,7 @@ import { createBdd } from "playwright-bdd";
 const { Given, When, Then, Before } = createBdd();
 
 // Tracks whether /api/lead was hit during a scenario. Reset per scenario via Before hook.
-const calls: { url: string; method: string; postData: string | null }[] = [];
+const calls: { url: string; method: string; postData: string | null; contentType: string | null }[] = [];
 
 Before(async ({ page }) => {
   calls.length = 0;
@@ -26,7 +26,12 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 Given("the lead endpoint will return ok", async ({ page }) => {
   await page.route("**/api/lead", async (route) => {
     const req = route.request();
-    calls.push({ url: req.url(), method: req.method(), postData: req.postData() });
+    calls.push({
+      url: req.url(),
+      method: req.method(),
+      postData: req.postData(),
+      contentType: await req.headerValue("content-type"),
+    });
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -37,15 +42,27 @@ Given("the lead endpoint will return ok", async ({ page }) => {
 
 Given("the lead endpoint cannot be reached", async ({ page }) => {
   await page.route("**/api/lead", async (route) => {
-    calls.push({ url: route.request().url(), method: route.request().method(), postData: null });
+    const req = route.request();
+    calls.push({
+      url: req.url(),
+      method: req.method(),
+      postData: null,
+      contentType: await req.headerValue("content-type"),
+    });
     await route.abort("failed");
   });
 });
 
 Given("the lead endpoint returns HTTP 500", async ({ page }) => {
   await page.route("**/api/lead", async (route) => {
-    calls.push({ url: route.request().url(), method: route.request().method(), postData: null });
-    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"upstream"}' });
+    const req = route.request();
+    calls.push({
+      url: req.url(),
+      method: req.method(),
+      postData: null,
+      contentType: await req.headerValue("content-type"),
+    });
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"upstream_error"}' });
   });
 });
 
@@ -101,8 +118,11 @@ Then('exactly one POST is sent to {string}', async ({}, urlSuffix: string) => {
   expect(calls.filter((c) => c.method === "POST" && c.url.endsWith(urlSuffix))).toHaveLength(1);
 });
 
-Then('the request Content-Type is {string}', async ({}, _ct: string) => {
+Then('the request Content-Type is {string}', async ({}, expectedContentType: string) => {
   expect(calls).toHaveLength(1);
+  // Real header assertion — the body still needs to be valid JSON to back up the contract.
+  const actual = calls[0].contentType ?? "";
+  expect(actual.toLowerCase()).toContain(expectedContentType.toLowerCase());
   expect(() => JSON.parse(calls[0].postData ?? "")).not.toThrow();
 });
 

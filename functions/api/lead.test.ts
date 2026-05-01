@@ -70,52 +70,53 @@ describe("POST /api/lead — security headers", () => {
 });
 
 describe("POST /api/lead — request validation", () => {
-  it("rejects malformed JSON with 400 + Invalid JSON", async () => {
+  it("rejects malformed JSON with 400 + invalid_json code", async () => {
     const res = await handler({
       request: mkReq("not-json{"),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "Invalid JSON" });
+    expect(await res.json()).toEqual({ error: "invalid_json" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects missing required fields with 400 + fieldErrors map", async () => {
+  it("rejects missing required fields with 400 + fieldErrors map of codes", async () => {
     const res = await handler({
       request: mkReq({}),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
     });
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string; fieldErrors: Record<string, string> };
-    expect(body.error).toBe("Validation failed");
-    expect(body.fieldErrors).toMatchObject({
-      firstname: expect.any(String),
-      lastname: expect.any(String),
-      email: expect.any(String),
+    expect(body.error).toBe("validation_failed");
+    // fieldErrors values are stable codes the UI translates: required | invalid | too_long.
+    expect(body.fieldErrors).toEqual({
+      firstname: "required",
+      lastname: "required",
+      email: "required",
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects an invalid email shape", async () => {
+  it("rejects an invalid email shape with code 'invalid'", async () => {
     const res = await handler({
       request: mkReq({ ...VALID, email: "not-an-email" }),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
     });
     expect(res.status).toBe(400);
     const body = (await res.json()) as { fieldErrors: Record<string, string> };
-    expect(body.fieldErrors.email).toBeDefined();
+    expect(body.fieldErrors.email).toBe("invalid");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("POST /api/lead — server configuration", () => {
-  it("returns 500 + generic message when the HubSpot token is missing", async () => {
+  it("returns 500 + server_misconfigured when the HubSpot token is missing", async () => {
     const res = await handler({
       request: mkReq(VALID),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "" },
     });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "Server misconfigured" });
+    expect(await res.json()).toEqual({ error: "server_misconfigured" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -235,7 +236,7 @@ describe("POST /api/lead — HubSpot upstream errors", () => {
 
     expect(res.status).toBe(502);
     const body = await res.text();
-    expect(body).toBe(JSON.stringify({ error: "Upstream error" }));
+    expect(body).toBe(JSON.stringify({ error: "upstream_error" }));
     expect(body).not.toContain("ada@analytical.engine");
     expect(body).not.toContain("Internal failure");
   });

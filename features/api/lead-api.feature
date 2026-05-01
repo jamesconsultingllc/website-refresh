@@ -59,5 +59,5 @@ Feature: Lead capture API
       Given the HubSpot token secret is missing
       When a visitor submits a valid lead
       Then the response status is 500
-      And the JSON error message is "Server misconfigured"
+      And the JSON error message is "server_misconfigured"
       And no outbound HubSpot call is made

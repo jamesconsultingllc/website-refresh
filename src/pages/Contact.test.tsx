@@ -127,7 +127,7 @@ describe("<Contact /> form", () => {
 
   it("also shows the destructive toast when the server returns a non-2xx (e.g. 500)", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ error: "Server misconfigured" }), { status: 500 }),
+      new Response(JSON.stringify({ error: "server_misconfigured" }), { status: 500 }),
     );
     vi.stubGlobal("fetch", fetchMock);
 

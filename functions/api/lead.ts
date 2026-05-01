@@ -194,24 +194,33 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as LeadBody;
   } catch {
-    return json(400, { error: "Invalid JSON" });
+    return json(400, { error: "invalid_json" });
   }
 
+  // Stable, translation-friendly error codes. The UI maps these to localized
+  // strings so the API stays language-neutral.
+  //   required   — empty / missing
+  //   invalid    — present but not a valid value (e.g. malformed email)
+  //   too_long   — exceeds the per-field length cap
   const fieldErrors: Record<string, string> = {};
-  if (!isNonEmptyString(body.firstname, 80)) fieldErrors.firstname = "First name is required";
-  if (!isNonEmptyString(body.lastname, 80)) fieldErrors.lastname = "Last name is required";
-  if (!isEmail(body.email)) fieldErrors.email = "Valid email is required";
+  if (!isNonEmptyString(body.firstname, 80)) fieldErrors.firstname = "required";
+  if (!isNonEmptyString(body.lastname, 80)) fieldErrors.lastname = "required";
+  if (typeof body.email !== "string" || body.email.trim().length === 0) {
+    fieldErrors.email = "required";
+  } else if (!isEmail(body.email)) {
+    fieldErrors.email = "invalid";
+  }
   if (body.company !== undefined && body.company !== "" && !isNonEmptyString(body.company, 120))
-    fieldErrors.company = "Invalid company";
+    fieldErrors.company = "too_long";
   if (body.message !== undefined && body.message !== "" && !isNonEmptyString(body.message, 1000))
-    fieldErrors.message = "Message too long";
+    fieldErrors.message = "too_long";
 
   if (Object.keys(fieldErrors).length > 0) {
-    return json(400, { error: "Validation failed", fieldErrors });
+    return json(400, { error: "validation_failed", fieldErrors });
   }
 
   if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {
-    return json(500, { error: "Server misconfigured" });
+    return json(500, { error: "server_misconfigured" });
   }
 
   const properties: Record<string, string> = {
@@ -253,7 +262,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
   } else if (!hsRes.ok) {
     console.error("HubSpot upstream error", { status: hsRes.status });
-    return json(502, { error: "Upstream error" });
+    return json(502, { error: "upstream_error" });
   } else {
     const data = (await hsRes.json()) as { id?: string };
     contactId = data.id ?? null;

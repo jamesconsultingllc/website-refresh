@@ -283,7 +283,7 @@ Never commit directly to `main` or `develop`. Never start a feature off `main`.
 
 - Pages project: `jc-website` (account: James Consulting LLC, `bf3acce3eec35eea7d8b29e5bcdfd942`).
 - Two environments only: **Production** (production branch = `main`) and **Preview** (everything else). All non-production branches share one set of secrets/vars.
-- Every deployed branch gets a stable alias `<branch>.jc-website-380.pages.dev` (slashes become dashes; CF truncates to 28 chars).
+- Every deployed branch gets a stable alias `<branch>.jc-website-380.pages.dev`. The branch is lowercased, non-`[a-z0-9]` runs collapse to a single dash, and the result is truncated to 63 characters (the DNS label max). Keep branch names short to avoid practical UX issues with very long preview URLs.
 - Custom domains attach to the production deployment only — there's no per-branch custom-domain routing today.
 - Deployments are immutable. New pushes create new deployments; old ones can be deleted via `wrangler pages deployment delete <id> --project-name=jc-website -f`.
 - Secrets bind at deploy time, not request time. After pushing a new secret to Preview/Production, **redeploy** for it to take effect.
