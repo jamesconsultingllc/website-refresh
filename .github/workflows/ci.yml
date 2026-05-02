@@ -613,13 +613,26 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ -z "${ALIAS_URL:-}" ]; then
-            echo "vars.E2E_BASE_URL is not set for this environment; cannot probe alias."
+          # Defensively normalize URLs from GH/CF variable stores: strip
+          # leading/trailing whitespace (newlines and spaces can sneak into
+          # `vars.*` values without being visible in the UI) and remove all
+          # trailing slashes so probes don't end up like host//build-info.json.
+          # Mirrors normalizeBaseUrl in features/e2e/env.ts for parity.
+          normalize_url() {
+            local v="${1-}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            while [[ "$v" == */ ]]; do v="${v%/}"; done
+            printf '%s' "$v"
+          }
+          DEPLOYMENT_URL="$(normalize_url "${DEPLOYMENT_URL:-}")"
+          ALIAS_URL="$(normalize_url "${ALIAS_URL:-}")"
+          # Empty check runs AFTER normalization so a whitespace-only value
+          # is treated the same as an unset one.
+          if [ -z "$ALIAS_URL" ]; then
+            echo "vars.E2E_BASE_URL is not set (or is whitespace-only) for this environment; cannot probe alias."
             exit 1
           fi
-          # Strip trailing slashes so probe URLs don't end up as host//build-info.json.
-          DEPLOYMENT_URL="${DEPLOYMENT_URL%/}"
-          ALIAS_URL="${ALIAS_URL%/}"
           SLEEP_SECONDS=2
           MAX_ITERATIONS=45
           probe_sha() {
