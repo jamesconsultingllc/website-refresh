@@ -52,11 +52,15 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
     branches: [main, develop, "release/**"]
-    # PR pipeline (build/E2E/preview) is skipped for docs-only diffs. The
-    # `closed` action evaluates paths-ignore against the full PR diff (not
-    # just the latest push), so a PR that ever introduced code changes will
-    # still trigger cleanup on close even if the final commit is docs-only.
-    paths-ignore: *docs-ignore
+    # NOTE: deliberately no `paths-ignore` here. GitHub evaluates
+    # paths-ignore on `pull_request` against the *current* head↔base diff for
+    # every activity (including `closed`). If a PR introduced code changes
+    # earlier, deployed a preview, and then reverted to a docs-only diff
+    # before closing, a path-filtered `closed` event would NOT fire and
+    # `pr-preview-cleanup` would never run — leaking the preview deployment.
+    # A docs-only PR running the full pipeline (~10 min of CI) is a small
+    # price to pay for the cleanup invariant. Push events (below) keep
+    # paths-ignore because there's no per-event cleanup contract there.
   workflow_dispatch:
     inputs:
       target_env:
