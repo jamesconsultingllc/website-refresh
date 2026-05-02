@@ -11,7 +11,7 @@
  *   import { test } from "./fixtures";
  *   const { Given, When, Then } = createBdd(test);
  */
-import { test as base } from "@playwright/test";
+import { test as base } from "playwright-bdd";
 
 export type ApiCall = {
   url: string;

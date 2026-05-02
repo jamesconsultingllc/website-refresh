@@ -1,19 +1,26 @@
 /**
  * Playwright-BDD step definitions for ../contact-form.feature.
  *
- * These run against a real browser (via `npx vite preview`) and intercept /api/lead
- * with `page.route()` so we don't depend on a HubSpot token at E2E time.
+ * Two execution modes:
+ *   - Local (default): boots Vite preview, mocks /api/lead via page.route().
+ *   - Deployed (E2E_USE_DEPLOYED=1): targets the live deployed site, sends
+ *     the X-Test-Mode header (configured globally in playwright.config.ts) so
+ *     the real Cloudflare Pages Function returns a synthetic success without
+ *     polluting HubSpot. Scenarios that simulate network/5xx failures are
+ *     tagged @local-only and excluded by `npm run test:e2e:deployed`.
  *
  * Per-scenario state (the `apiCalls` recorder) is provided as a Playwright
  * fixture rather than module-level state. Playwright fixtures are instantiated
  * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
  * never share or race on the call log.
  */
-import { expect } from "@playwright/test";
+import { expect, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 
 const { Given, When, Then, Before } = createBdd(test);
+
+const useDeployed = process.env.E2E_USE_DEPLOYED === "1";
 
 Before(async ({ page }) => {
   // Default: don't intercept anything. Each scenario opts in via a Given step.
@@ -26,7 +33,11 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
-  await page.route("**/api/lead", async (route) => {
+  // Always record the outbound request so contract assertions still work.
+  // In deployed mode we observe the live request and let it hit the real
+  // /api/lead function (which short-circuits via X-Test-Mode). In local mode
+  // we additionally fulfill with a canned 200 response.
+  await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
     apiCalls.push({
       url: req.url(),
@@ -34,11 +45,15 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       postData: req.postData(),
       contentType: await req.headerValue("content-type"),
     });
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, id: "111", deduped: false, companyId: null }),
-    });
+    if (useDeployed) {
+      await route.continue();
+    } else {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, id: "111", deduped: false, companyId: null }),
+      });
+    }
   });
 });
 

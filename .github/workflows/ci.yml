@@ -1,8 +1,42 @@
-name: CI
+name: CI / Deploy
 
-# Runs on every push and PR. Validates lint, types, tests, and a production build.
-# E2E (playwright-bdd + axe) runs only on push to develop/main to keep PR feedback fast.
-# Deploys are handled by deploy.yml (which runs after this on push events).
+# Single pipeline. Order:
+#
+#   build (lint · typecheck · unit · build sanity)        — PR + push
+#     └── e2e-local (mocked /api/lead, fast PR feedback)  — PR + push
+#           └── resolve-env                               — push / dispatch only
+#                 └── deploy (capture prev id, deploy)    — push / dispatch only
+#                       └── e2e-deployed (live URL +     — push / dispatch only
+#                             X-Test-Mode header)
+#                             └── rollback (on failure)  — only if deploy ok + e2e-deployed failed
+#
+# Triggers:
+#   pull_request → build + e2e-local. Skips deploy/e2e-deployed/rollback.
+#   push (main/develop/release/**) → full pipeline.
+#   workflow_dispatch → full pipeline against chosen env.
+#
+# Branch → Pages env mapping (deploy):
+#   main         → Production (env: prod)
+#   develop      → Preview alias `develop.<project>.pages.dev` (env: dev)
+#   release/**   → Preview alias `release-<name>.<project>.pages.dev` (env: staging)
+#
+# Required GitHub repository secrets:
+#   CLOUDFLARE_API_TOKEN     — token with "Pages: Edit"
+#   CLOUDFLARE_ACCOUNT_ID    — Cloudflare account id
+#   E2E_TEST_MODE_TOKEN      — shared secret matched by functions/api/lead.ts
+#                              when `X-Test-Mode` header is present (deployed E2E only)
+#
+# Required GitHub repository variables:
+#   PAGES_PROJECT_NAME       — Cloudflare Pages project name (e.g. "jc-website")
+#
+# Required GitHub environment variables (per env: dev/staging/prod):
+#   VITE_SITE_URL            — public site URL for that environment
+#   E2E_BASE_URL             — URL the deployed-E2E job hits (usually same as VITE_SITE_URL)
+#
+# Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN, E2E_TEST_MODE_TOKEN) are NOT managed
+# here — push manually:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
+#   wrangler pages secret put E2E_TEST_MODE_TOKEN       --project-name=jc-website
 
 on:
   push:
@@ -17,8 +51,17 @@ on:
   pull_request:
     branches: [main, develop, "release/**"]
     paths-ignore: *docs-ignore
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target environment (manual deploy)"
+        required: true
+        type: choice
+        options: [dev, staging, prod]
 
-# Cancel superseded runs on the same ref to save minutes.
+# Cancel superseded runs on the same ref. Cloudflare Pages deploys are atomic
+# (a cancelled deploy doesn't leave the live site half-published), so it's safe
+# to cancel an in-flight pipeline when a newer commit arrives.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -29,7 +72,7 @@ permissions:
 
 jobs:
   build:
-    name: Lint · Test · Build
+    name: Lint · Typecheck · Test · Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,25 +83,18 @@ jobs:
           node-version: 20
           cache: npm
 
-      # `npm ci` is the deterministic install for CI — fails if package-lock.json
-      # is out of sync rather than silently rewriting it.
       - name: Install dependencies
         run: npm ci
 
       - name: Lint (ESLint + jsx-a11y + i18next/no-literal-string)
         run: npm run lint
 
-      # Typecheck both the app (tsconfig.app.json) and the Cloudflare Pages
-      # Functions (functions/tsconfig.json). Keeps the "validates ... types"
-      # claim in the workflow header honest.
       - name: Typecheck (tsc --noEmit)
         run: npm run typecheck
 
       - name: Test (Vitest unit + vitest-cucumber BDD)
         run: npm run test:ci
 
-      # Renders a per-test inline report on the PR check (via JUnit XML).
-      # `if: always()` so failed tests still produce the report.
       - name: Publish test report
         if: always()
         uses: dorny/test-reporter@v1
@@ -76,21 +112,15 @@ jobs:
           path: test-results/junit.xml
           retention-days: 7
 
-      - name: Build (frontend + Pages Functions)
-        # CI build is a sanity check, not a deploy. Provide safe defaults for the
-        # %VITE_SITE_URL% / %VITE_ROBOTS% placeholders in index.html so Vite's HTML
-        # transform doesn't choke on undefined %TOKENS% (decodeURI on "%VI..." throws).
-        # The Deploy workflow overrides these per environment.
+      - name: Build (frontend + Pages Functions) — sanity check
+        # Sanity build only — deploy job rebuilds with per-env values.
         env:
           VITE_SITE_URL: http://localhost
           VITE_ROBOTS: noindex, nofollow
         run: npm run build
 
-  e2e:
-    name: E2E · Playwright-BDD + axe
-    # Only on push to integration branches — keeps PRs fast. Local devs can run
-    # `npm run test:e2e` against the same suite.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+  e2e-local:
+    name: E2E · Mocked (PR feedback)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,7 +135,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Cache the Playwright browser binaries to avoid the ~150MB download every run.
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         id: pw-cache
@@ -121,13 +150,200 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
 
-      - name: Run E2E (playwright-bdd + axe-core)
+      - name: Run E2E (mocked /api/lead via page.route)
         run: npm run test:e2e
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-local
           path: playwright-report/
           retention-days: 7
+
+  resolve-env:
+    name: Resolve target env
+    if: github.event_name != 'pull_request'
+    needs: [build, e2e-local]
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "target=${{ inputs.target_env }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "target=prod" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+            echo "target=dev" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.ref }}" == refs/heads/release/* ]]; then
+            echo "target=staging" >> "$GITHUB_OUTPUT"
+          else
+            echo "No env mapping for ref ${{ github.ref }}"; exit 1
+          fi
+
+  deploy:
+    name: Deploy Pages (${{ needs.resolve-env.outputs.target }})
+    needs: [build, e2e-local, resolve-env]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 10
+    outputs:
+      new_deployment_id: ${{ steps.deploy.outputs.deployment-id }}
+      new_deployment_url: ${{ steps.deploy.outputs.deployment-url }}
+      previous_deployment_id: ${{ steps.prev.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Resolve frontend env vars
+        id: vars
+        run: |
+          case "${{ needs.resolve-env.outputs.target }}" in
+            prod) echo "robots=index, follow"     >> "$GITHUB_OUTPUT" ;;
+            *)    echo "robots=noindex, nofollow" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # Capture the deployment currently live for THIS branch, so a downstream
+      # E2E failure can roll back to it. We list the most recent 25 deployments,
+      # pick the newest one whose deployment_trigger.metadata.branch matches the
+      # branch we're about to overwrite. If there is no prior deployment (first
+      # deploy ever for this branch), `id` stays empty and the rollback job is
+      # a no-op via its `if:` guard.
+      - name: Capture previous live deployment id
+        id: prev
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          resp=$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments?per_page=25")
+          id=$(echo "$resp" | jq -r --arg b "$BRANCH" '
+            [.result[]
+              | select(.deployment_trigger.metadata.branch == $b)
+              | select(.latest_stage.name == "deploy" and .latest_stage.status == "success")
+            ] | (.[0].id // "")
+          ')
+          echo "Previous live deployment id for branch '$BRANCH': '${id:-<none>}'"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend (with Pages Functions in functions/)
+        env:
+          VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
+          VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy dist
+            --project-name=${{ vars.PAGES_PROJECT_NAME }}
+            --branch=${{ github.ref_name }}
+
+  e2e-deployed:
+    name: E2E · Live deployed URL
+    needs: [resolve-env, deploy]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright (chromium + system deps)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright system deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      # Pages deployments take a moment to propagate to their alias. Probe the
+      # deployment-specific URL until 200, then run E2E against the env URL.
+      - name: Wait for deployment URL to respond
+        env:
+          DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$DEPLOYMENT_URL" || true)
+            if [ "$code" = "200" ]; then
+              echo "Deployment is live (after ${i}s)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Deployment did not respond with 200 in time."
+          exit 1
+
+      - name: Run E2E against deployed URL (X-Test-Mode header)
+        env:
+          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          E2E_TEST_MODE_TOKEN: ${{ secrets.E2E_TEST_MODE_TOKEN }}
+        run: npm run test:e2e:deployed
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-deployed
+          path: playwright-report/
+          retention-days: 7
+
+  rollback:
+    name: Rollback Pages deployment
+    needs: [resolve-env, deploy, e2e-deployed]
+    # Fire only when deploy succeeded but a downstream check (e2e-deployed) failed,
+    # AND we captured a prior deployment id to roll back to. If `previous_deployment_id`
+    # is empty (first deploy for this branch), there's nothing to roll back.
+    if: >-
+      always()
+      && needs.deploy.result == 'success'
+      && needs.e2e-deployed.result == 'failure'
+      && needs.deploy.outputs.previous_deployment_id != ''
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 5
+    steps:
+      - name: Roll back to previous deployment
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          PREV_ID: ${{ needs.deploy.outputs.previous_deployment_id }}
+          NEW_ID: ${{ needs.deploy.outputs.new_deployment_id }}
+        run: |
+          set -euo pipefail
+          echo "E2E failed against new deployment $NEW_ID — rolling back to $PREV_ID"
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments/$PREV_ID/rollback" \
+            | jq '.success, .errors'
+          echo "Rollback complete. Live alias now points at $PREV_ID."

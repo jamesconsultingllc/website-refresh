@@ -61,3 +61,34 @@ Feature: Lead capture API
       Then the response status is 500
       And the JSON error message is "server_misconfigured"
       And no outbound HubSpot call is made
+
+  Rule: E2E test-mode short-circuits HubSpot without polluting the CRM
+
+    Scenario: A request carrying the matching X-Test-Mode header skips HubSpot entirely
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits a valid lead with the matching X-Test-Mode header
+      Then the response status is 200
+      And the JSON body reports testMode as true
+      And no outbound HubSpot call is made
+
+    Scenario: A request with a wrong X-Test-Mode token still goes to HubSpot
+      Given the server is configured with an E2E test-mode token
+      And HubSpot is configured and will accept the contact with id "111"
+      When a visitor submits a valid lead with a non-matching X-Test-Mode header
+      Then the response status is 200
+      And the JSON body has no testMode flag
+      And the request was forwarded to HubSpot
+
+    Scenario: When no E2E test-mode token is configured the header is ignored
+      Given the server has no E2E test-mode token configured
+      And HubSpot is configured and will accept the contact with id "111"
+      When a visitor submits a valid lead with any X-Test-Mode header
+      Then the response status is 200
+      And the JSON body has no testMode flag
+      And the request was forwarded to HubSpot
+
+    Scenario: Test-mode submissions still enforce input validation
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits an invalid lead with the matching X-Test-Mode header
+      Then the response status is 400
+      And no outbound HubSpot call is made

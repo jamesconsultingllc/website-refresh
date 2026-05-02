@@ -16,6 +16,12 @@
 
 interface Env {
   HUBSPOT_PRIVATE_APP_TOKEN: string;
+  // Optional shared secret for E2E tests against the deployed environment.
+  // When the request carries `X-Test-Mode: <token>` matching this value, the
+  // function performs full input validation but skips the HubSpot fetch and
+  // returns a synthetic 200. NEVER set this to an empty string in production —
+  // the equality check below short-circuits when the env var is unset.
+  E2E_TEST_MODE_TOKEN?: string;
 }
 
 interface LeadBody {
@@ -283,6 +289,19 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   if (Object.keys(fieldErrors).length > 0) {
     return json(400, { error: "validation_failed", fieldErrors });
+  }
+
+  // E2E test-mode short-circuit. If the request carries a matching X-Test-Mode
+  // header, return a synthetic success without touching HubSpot. This lets the
+  // deployed-URL E2E suite assert the full request/response contract without
+  // polluting the CRM. The server-side env var must be a non-empty string —
+  // a missing/empty token disables this path entirely (no equality with "").
+  const testModeToken = env.E2E_TEST_MODE_TOKEN;
+  if (typeof testModeToken === "string" && testModeToken.length > 0) {
+    const incoming = request.headers.get("x-test-mode");
+    if (incoming && incoming === testModeToken) {
+      return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
+    }
   }
 
   if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {

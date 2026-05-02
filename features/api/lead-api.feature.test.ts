@@ -10,7 +10,7 @@ import { expect, vi } from "vitest";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { onRequestPost } from "../../functions/api/lead";
 
-type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string };
+type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string; E2E_TEST_MODE_TOKEN?: string };
 type Ctx = { env: Env; request: Request };
 type Handler = (ctx: Ctx) => Promise<Response>;
 const handler = onRequestPost as unknown as Handler;
@@ -280,6 +280,133 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
         And('the JSON error message is {string}', (_ctx, msg: string) => {
           expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+  });
+
+  Rule("E2E test-mode short-circuits HubSpot without polluting the CRM", ({ RuleScenario }) => {
+    const TEST_TOKEN = "test-mode-secret-xyz";
+
+    const mkReqWithHeader = (body: unknown, header?: string): Request =>
+      new Request("https://example.test/api/lead", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://example.test",
+          ...(header !== undefined ? { "x-test-mode": header } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    RuleScenario(
+      "A request carrying the matching X-Test-Mode header skips HubSpot entirely",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with the matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, TEST_TOKEN), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports testMode as true", () => {
+          expect(body.testMode).toBe(true);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "A request with a wrong X-Test-Mode token still goes to HubSpot",
+      ({ Given, And, When, Then }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        And('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
+          queue({ status: 201, _json: { id } });
+        });
+        When("a visitor submits a valid lead with a non-matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, "wrong-token"), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body has no testMode flag", () => {
+          expect(body.testMode).toBeUndefined();
+        });
+        And("the request was forwarded to HubSpot", () => {
+          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
+          expect(urls.some((u: string) => u.includes("/crm/v3/objects/contacts"))).toBe(true);
+        });
+      },
+    );
+
+    RuleScenario(
+      "When no E2E test-mode token is configured the header is ignored",
+      ({ Given, And, When, Then }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server has no E2E test-mode token configured", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t" };
+        });
+        And('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
+          queue({ status: 201, _json: { id } });
+        });
+        When("a visitor submits a valid lead with any X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, "anything"), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body has no testMode flag", () => {
+          expect(body.testMode).toBeUndefined();
+        });
+        And("the request was forwarded to HubSpot", () => {
+          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
+          expect(urls.some((u: string) => u.includes("/crm/v3/objects/contacts"))).toBe(true);
+        });
+      },
+    );
+
+    RuleScenario(
+      "Test-mode submissions still enforce input validation",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits an invalid lead with the matching X-Test-Mode header", async () => {
+          // Empty firstname → fails required-string validation BEFORE the
+          // test-mode short-circuit fires. Header alone must not bypass validation.
+          res = await handler({
+            request: mkReqWithHeader({ ...VALID, firstname: "" }, TEST_TOKEN),
+            env,
+          });
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
         });
         And("no outbound HubSpot call is made", () => {
           expect(fetchMock).not.toHaveBeenCalled();

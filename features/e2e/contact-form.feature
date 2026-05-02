@@ -33,6 +33,7 @@ Feature: Contact form
 
   Rule: Failures explain themselves with a destructive toast pointing at support email
 
+    @local-only
     Scenario: A network failure shows a destructive toast
       Given I am on the home page with the Contact section rendered
       And the lead endpoint cannot be reached
@@ -40,6 +41,7 @@ Feature: Contact form
       When I press the Send message button
       Then a destructive toast mentions "support@jamesconsulting.biz"
 
+    @local-only
     Scenario: A 5xx response shows the same destructive toast
       Given I am on the home page with the Contact section rendered
       And the lead endpoint returns HTTP 500

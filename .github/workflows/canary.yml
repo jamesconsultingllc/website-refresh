@@ -1,0 +1,95 @@
+name: Nightly canary
+
+# End-to-end live HubSpot smoke test. Runs nightly against the production
+# deployment by submitting a real lead, asserting the contact was created,
+# then deleting it via the HubSpot API so the CRM stays clean.
+#
+# Unlike the deployed-URL E2E in ci.yml (which uses X-Test-Mode to short-circuit
+# before HubSpot), this workflow exercises the FULL path including HubSpot
+# create + association. If the canary stops producing contacts, alerting
+# catches a HubSpot integration regression even when the synthetic E2E path
+# stays green.
+#
+# Required GitHub repository secrets:
+#   HUBSPOT_PRIVATE_APP_TOKEN  — same token as the Pages function (needs
+#                                crm.objects.contacts.read/write to delete)
+#
+# Required GitHub repository variables (in the `prod` environment):
+#   E2E_BASE_URL               — base URL of the live site (e.g. https://jamesconsulting.biz)
+#   CANARY_EMAIL_DOMAIN        — domain to use for canary emails
+#                                (e.g. `canary.jamesconsulting.test` — should be
+#                                a domain you own / sink so HubSpot won't email
+#                                real humans). Falls back to "canary.jamesconsulting.test".
+
+on:
+  schedule:
+    # 06:00 UTC = 02:00 ET (off-peak)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    name: Canary lead submission
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 5
+    steps:
+      - name: Submit canary lead and verify HubSpot round-trip
+        env:
+          BASE_URL: ${{ vars.E2E_BASE_URL }}
+          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
+          DOMAIN: ${{ vars.CANARY_EMAIL_DOMAIN || 'canary.jamesconsulting.test' }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          email="canary+${RUN_ID}@${DOMAIN}"
+          echo "Canary email: $email"
+
+          # 1. Submit the lead through the public endpoint (no test-mode header).
+          payload=$(jq -n \
+            --arg fn "Canary" \
+            --arg ln "Bot" \
+            --arg email "$email" \
+            --arg msg "Automated nightly canary run ${RUN_ID}." \
+            '{firstname:$fn, lastname:$ln, email:$email, message:$msg}')
+
+          submit=$(curl -fsS -X POST "$BASE_URL/api/lead" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+          echo "Submit response: $submit"
+
+          ok=$(echo "$submit" | jq -r '.ok // false')
+          contact_id=$(echo "$submit" | jq -r '.id // empty')
+          if [ "$ok" != "true" ] || [ -z "$contact_id" ]; then
+            echo "Canary lead submission failed."
+            exit 1
+          fi
+          echo "Created HubSpot contact id: $contact_id"
+
+          # 2. Verify HubSpot has the contact (sanity check — defends against
+          #    a future regression where the function returns ok without
+          #    actually persisting upstream).
+          verify=$(curl -fsS \
+            -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+            "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}")
+          echo "$verify" | jq '{id, properties:{email:.properties.email, firstname:.properties.firstname}}'
+
+          got_email=$(echo "$verify" | jq -r '.properties.email // empty')
+          if [ "$got_email" != "$email" ]; then
+            echo "HubSpot contact email mismatch: expected '$email', got '$got_email'"
+            exit 1
+          fi
+
+          # 3. Delete the contact so the CRM doesn't accumulate canary noise.
+          #    HubSpot's DELETE archives the contact (soft-delete); permanent
+          #    GDPR-style deletion would require /gdpr-delete which we don't
+          #    need for synthetic data.
+          echo "Archiving contact $contact_id..."
+          curl -fsS -X DELETE \
+            -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+            "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}"
+          echo "Canary cleanup complete."
