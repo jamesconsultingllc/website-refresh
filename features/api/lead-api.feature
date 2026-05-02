@@ -61,3 +61,53 @@ Feature: Lead capture API
       Then the response status is 500
       And the JSON error message is "server_misconfigured"
       And no outbound HubSpot call is made
+
+  Rule: E2E test-mode short-circuits HubSpot without polluting the CRM
+
+    Scenario: A request carrying the matching X-Test-Mode header skips HubSpot entirely
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits a valid lead with the matching X-Test-Mode header
+      Then the response status is 200
+      And the JSON body reports testMode as true
+      And no outbound HubSpot call is made
+
+    Scenario: A request with a wrong X-Test-Mode token is rejected
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits a valid lead with a non-matching X-Test-Mode header
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
+
+    Scenario: When no E2E test-mode token is configured any X-Test-Mode header is rejected
+      Given the server has no E2E test-mode token configured
+      When a visitor submits a valid lead with any X-Test-Mode header
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
+
+    Scenario: A blank X-Test-Mode header is rejected
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits a valid lead with a blank X-Test-Mode header
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
+
+    Scenario: Test-mode submissions still enforce input validation
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits an invalid lead with the matching X-Test-Mode header
+      Then the response status is 400
+      And no outbound HubSpot call is made
+
+    Scenario: Test-mode does NOT bypass missing HubSpot token (fail closed)
+      Given the server is configured with an E2E test-mode token but no HubSpot token
+      When a visitor submits a valid lead with the matching X-Test-Mode header
+      Then the response status is 500
+      And the JSON body reports the error as "server_misconfigured"
+      And no outbound HubSpot call is made
+
+    Scenario: Whitespace-padded tokens still match via defensive trim on both sides
+      Given the server is configured with an E2E test-mode token surrounded by whitespace
+      When a visitor submits a valid lead with the matching X-Test-Mode header surrounded by whitespace
+      Then the response status is 200
+      And the JSON body reports testMode as true
+      And no outbound HubSpot call is made

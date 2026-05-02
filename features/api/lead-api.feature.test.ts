@@ -10,7 +10,7 @@ import { expect, vi } from "vitest";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { onRequestPost } from "../../functions/api/lead";
 
-type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string };
+type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string; E2E_TEST_MODE_TOKEN?: string };
 type Ctx = { env: Env; request: Request };
 type Handler = (ctx: Ctx) => Promise<Response>;
 const handler = onRequestPost as unknown as Handler;
@@ -70,7 +70,10 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
           queue({ status: 201, _json: { id } });
         });
         When("a visitor submits a valid lead", async () => {
-          res = await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+          // Strip company so the test stays focused on security-header
+          // behavior: VALID.company would trigger linkContactToCompany() and
+          // require additional HubSpot mock responses (search/create/associate).
+          res = await handler({ request: mkReq({ ...VALID, company: undefined }), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
@@ -280,6 +283,216 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
         And('the JSON error message is {string}', (_ctx, msg: string) => {
           expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+  });
+
+  Rule("E2E test-mode short-circuits HubSpot without polluting the CRM", ({ RuleScenario }) => {
+    const TEST_TOKEN = "test-mode-secret-xyz";
+
+    const mkReqWithHeader = (body: unknown, header?: string): Request =>
+      new Request("https://example.test/api/lead", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://example.test",
+          ...(header !== undefined ? { "x-test-mode": header } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    RuleScenario(
+      "A request carrying the matching X-Test-Mode header skips HubSpot entirely",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with the matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, TEST_TOKEN), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports testMode as true", () => {
+          expect(body.testMode).toBe(true);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "A request with a wrong X-Test-Mode token is rejected",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with a non-matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, "wrong-token"), env });
+          body = (await res.json()) as { error?: string };
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "When no E2E test-mode token is configured any X-Test-Mode header is rejected",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server has no E2E test-mode token configured", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t" };
+        });
+        When("a visitor submits a valid lead with any X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, "anything"), env });
+          body = (await res.json()) as { error?: string };
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "A blank X-Test-Mode header is rejected",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with a blank X-Test-Mode header", async () => {
+          // Header present but blank/whitespace-only must NOT fall through
+          // to the real HubSpot path. Presence is the opt-in; mismatch fails closed.
+          res = await handler({ request: mkReqWithHeader(VALID, "   "), env });
+          body = (await res.json()) as { error?: string };
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "Test-mode submissions still enforce input validation",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits an invalid lead with the matching X-Test-Mode header", async () => {
+          // Empty firstname → fails required-string validation BEFORE the
+          // test-mode short-circuit fires. Header alone must not bypass validation.
+          res = await handler({
+            request: mkReqWithHeader({ ...VALID, firstname: "" }, TEST_TOKEN),
+            env,
+          });
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "Test-mode does NOT bypass missing HubSpot token (fail closed)",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token but no HubSpot token", () => {
+          // Test-mode short-circuit must run AFTER the misconfiguration guard,
+          // so a missing HubSpot token still produces 500 even when a valid
+          // X-Test-Mode header is present. Otherwise CI could go green against
+          // a deployed env where real submissions would 500.
+          env = { E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with the matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, TEST_TOKEN), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports the error as {string}", (_ctx, expected: string) => {
+          expect(body.error).toBe(expected);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
+      "Whitespace-padded tokens still match via defensive trim on both sides",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token surrounded by whitespace", () => {
+          // Secret stores (Cloudflare Pages, GitHub Actions) sometimes save
+          // values with trailing newlines. The handler must .trim() both
+          // sides so a slightly-mangled secret doesn't silently route real
+          // submissions through to HubSpot.
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: `\n  ${TEST_TOKEN}  \n` };
+        });
+        When(
+          "a visitor submits a valid lead with the matching X-Test-Mode header surrounded by whitespace",
+          async () => {
+            res = await handler({ request: mkReqWithHeader(VALID, `  ${TEST_TOKEN}  `), env });
+            body = (await res.json()) as typeof body;
+          },
+        );
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports testMode as true", () => {
+          expect(body.testMode).toBe(true);
         });
         And("no outbound HubSpot call is made", () => {
           expect(fetchMock).not.toHaveBeenCalled();

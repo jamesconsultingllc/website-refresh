@@ -15,7 +15,31 @@
  */
 
 interface Env {
-  HUBSPOT_PRIVATE_APP_TOKEN: string;
+  // Marked optional because the runtime treats absent/empty/whitespace-only
+  // as "not configured" and returns `500 server_misconfigured` rather than
+  // crashing. Tests pass `env: {}` (sometimes via type-cast) to exercise
+  // that path; making the type optional reflects runtime reality and stops
+  // future code from assuming the token is always a non-empty string.
+  HUBSPOT_PRIVATE_APP_TOKEN?: string;
+  // Optional shared secret for E2E tests against the deployed environment.
+  // When the request carries `X-Test-Mode: <token>` matching this value AND
+  // earlier checks have already passed (JSON parse + field validation +
+  // HubSpot-token presence), the function skips the HubSpot fetch and
+  // returns a synthetic 200. The header is NOT consulted before those
+  // checks, so:
+  //   - malformed JSON                    → 400 invalid_json (regardless of header)
+  //   - field validation failure          → 400 validation_failed (regardless of header)
+  //   - missing HUBSPOT_PRIVATE_APP_TOKEN → 500 server_misconfigured (regardless of header)
+  // Only after both pass do we evaluate the header. This is intentional —
+  // it forces the deployed E2E to exercise a fully-configured Pages function
+  // with a fully-formed payload rather than silently passing on a 200.
+  // Once we reach the test-mode branch, presence of the header (regardless
+  // of value) is the opt-in signal: a present-but-mismatched/blank header
+  // fails closed with `403 test_mode_rejected`. The path is disabled
+  // entirely when this env var is unset OR set to an empty/whitespace-only
+  // string (the value is trimmed and length-checked before any comparison
+  // runs). Treat that as the safe default for production.
+  E2E_TEST_MODE_TOKEN?: string;
 }
 
 interface LeadBody {
@@ -285,8 +309,51 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(400, { error: "validation_failed", fieldErrors });
   }
 
-  if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {
+  // Fail closed if the HubSpot token isn't configured, BEFORE the test-mode
+  // short-circuit. Otherwise a deployed env with a missing token would return
+  // 200 to the test suite and ship green, while real submissions 500. Putting
+  // the misconfiguration guard above test-mode forces the deployed E2E to
+  // actually exercise a fully-configured Pages function. Treat empty / whitespace-
+  // only values as missing (some secret stores let an unset secret materialise
+  // as `""` rather than `undefined`, and a whitespace-padded token is not a
+  // working token in HubSpot's API anyway).
+  const hubspotToken =
+    typeof env.HUBSPOT_PRIVATE_APP_TOKEN === "string" ? env.HUBSPOT_PRIVATE_APP_TOKEN.trim() : "";
+  if (hubspotToken.length === 0) {
     return json(500, { error: "server_misconfigured" });
+  }
+
+  // E2E test-mode short-circuit. By the time control reaches here, three
+  // earlier checks have already run and a 4xx/5xx may have already been
+  // returned regardless of any X-Test-Mode header:
+  //   1. JSON parse                          → 400 invalid_json
+  //   2. Per-field validation (length/email)  → 400 validation_failed
+  //   3. HUBSPOT_PRIVATE_APP_TOKEN presence   → 500 server_misconfigured
+  // The decision table below applies ONLY after those three pass, so an
+  // invalid payload from an E2E test gets the same 400 a real visitor would,
+  // not a 200 (and not test_mode_rejected). After all three guards pass:
+  //   - header absent       → normal flow (real HubSpot path)
+  //   - header + match      → synthetic 200, no HubSpot side effects
+  //   - header + mismatch   → 403 (fail closed; do NOT fall through to HubSpot)
+  //   - header + no token   → 403 (server-side misconfig; fail closed)
+  // Failing closed on mismatch is critical: secret drift between GH Actions
+  // and Cloudflare Pages would otherwise let an intended-test-mode submission
+  // create a real contact in HubSpot. Both sides are .trim()'d defensively
+  // because secret stores can include trailing whitespace/newlines.
+  const testModeTokenRaw = env.E2E_TEST_MODE_TOKEN;
+  const rawIncomingHeader = request.headers.get("x-test-mode");
+  if (rawIncomingHeader !== null) {
+    // Header presence (even blank/whitespace) is the opt-in signal. We
+    // intentionally do NOT use `.trim()` to detect presence — a header sent
+    // as `X-Test-Mode: ` (empty/whitespace) must still fail closed rather
+    // than fall through to the real HubSpot path.
+    const incomingHeader = rawIncomingHeader.trim();
+    const configured = typeof testModeTokenRaw === "string" ? testModeTokenRaw.trim() : "";
+    if (configured.length === 0 || incomingHeader.length === 0 || incomingHeader !== configured) {
+      // Generic message — don't leak whether the token is configured.
+      return json(403, { error: "test_mode_rejected" });
+    }
+    return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
   }
 
   // After validation passes, all required fields are guaranteed strings.
@@ -306,7 +373,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const hsRes = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${env.HUBSPOT_PRIVATE_APP_TOKEN}`,
+      Authorization: `Bearer ${hubspotToken}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ properties }),
@@ -338,7 +405,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let companyId: string | null = null;
   if (contactId && isNonEmptyString(body.company, 120)) {
     companyId = await linkContactToCompany(
-      env.HUBSPOT_PRIVATE_APP_TOKEN,
+      hubspotToken,
       contactId,
       (body.company as string).trim(),
       properties.email,

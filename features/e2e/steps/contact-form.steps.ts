@@ -1,17 +1,28 @@
 /**
  * Playwright-BDD step definitions for ../contact-form.feature.
  *
- * These run against a real browser (via `npx vite preview`) and intercept /api/lead
- * with `page.route()` so we don't depend on a HubSpot token at E2E time.
+ * Two execution modes:
+ *   - Local (default): boots Vite preview, mocks /api/lead via page.route().
+ *   - Deployed (E2E_BASE_URL set): targets the live deployed site, sends
+ *     the X-Test-Mode header on the /api/lead request itself (NOT globally —
+ *     scoping prevents the token from leaking to third-party origins like
+ *     Google Fonts or HubSpot embeds) so the real Cloudflare Pages Function
+ *     returns a synthetic success without polluting HubSpot. Scenarios that
+ *     simulate network/5xx failures are tagged @local-only and excluded by
+ *     `npm run test:e2e:deployed`.
  *
  * Per-scenario state (the `apiCalls` recorder) is provided as a Playwright
  * fixture rather than module-level state. Playwright fixtures are instantiated
  * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
  * never share or race on the call log.
  */
-import { expect } from "@playwright/test";
+import { expect, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
+import type { ApiCall } from "./fixtures";
+// Shared, normalized values — same source as playwright.config.ts so the
+// "deployed mode active?" check can never drift between them.
+import { TEST_MODE_TOKEN, useDeployed } from "../env";
 
 const { Given, When, Then, Before } = createBdd(test);
 
@@ -26,19 +37,49 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
-  await page.route("**/api/lead", async (route) => {
+  // Always record the outbound request so contract assertions still work.
+  // In deployed mode we observe the live request and let it hit the real
+  // /api/lead function (with X-Test-Mode injected on this request only — not
+  // global, to avoid leaking the token to third-party origins). We also
+  // capture the response body so the test can assert the function actually
+  // took the test-mode short-circuit (`testMode: true`); without that
+  // assertion, a missing/mismatched E2E_TEST_MODE_TOKEN on the deployed env
+  // would silently route through to real HubSpot and pollute the CRM while
+  // the E2E suite still passes.
+  // In local mode we fulfill with a canned 200 response.
+  await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
-    apiCalls.push({
+    const call: ApiCall = {
       url: req.url(),
       method: req.method(),
       postData: req.postData(),
       contentType: await req.headerValue("content-type"),
-    });
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, id: "111", deduped: false, companyId: null }),
-    });
+    };
+    apiCalls.push(call);
+    if (useDeployed) {
+      const headers = { ...req.headers() };
+      if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
+      const response = await route.fetch({ headers });
+      call.responseStatus = response.status();
+      try {
+        call.responseBody = await response.json();
+      } catch {
+        call.responseBody = undefined;
+      }
+      await route.fulfill({ response });
+    } else {
+      // Mirror what we fulfill so the response-assertion step can verify a
+      // consistent shape in local mode too. Otherwise the assertion is
+      // useDeployed-only and silently degrades to `expect(undefined)`.
+      const localBody = { ok: true, id: "111", deduped: false, companyId: null };
+      call.responseStatus = 200;
+      call.responseBody = localBody;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(localBody),
+      });
+    }
   });
 });
 
@@ -138,6 +179,24 @@ Then('the request Content-Type is {string}', async ({ apiCalls }, expectedConten
   const actual = apiCalls[0].contentType ?? "";
   expect(actual.toLowerCase()).toContain(expectedContentType.toLowerCase());
   expect(() => JSON.parse(apiCalls[0].postData ?? "")).not.toThrow();
+});
+
+Then("the lead API response confirms a successful submission", async ({ apiCalls }) => {
+  // The Pages Function MUST return a successful response. In deployed mode
+  // we additionally require `testMode: true` to prove the function took the
+  // X-Test-Mode short-circuit. Without that proof, a missing/mismatched
+  // E2E_TEST_MODE_TOKEN on the deployed env would silently route submissions
+  // through to real HubSpot, pollute the CRM, and still let the success UI
+  // render. In local mode we mirror the canned mock body so the same
+  // assertion shape works in both modes.
+  expect(apiCalls.length).toBeGreaterThan(0);
+  const last = apiCalls[apiCalls.length - 1];
+  expect(last.responseStatus).toBe(200);
+  if (useDeployed) {
+    expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
+  } else {
+    expect(last.responseBody).toEqual(expect.objectContaining({ ok: true }));
+  }
 });
 
 Then("the form shows a success confirmation", async ({ page }) => {

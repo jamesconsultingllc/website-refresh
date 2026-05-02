@@ -1,8 +1,43 @@
-name: CI
+name: CI / Deploy
 
-# Runs on every push and PR. Validates lint, types, tests, and a production build.
-# E2E (playwright-bdd + axe) runs only on push to develop/main to keep PR feedback fast.
-# Deploys are handled by deploy.yml (which runs after this on push events).
+# Single pipeline for all deploy paths. Order:
+#
+#   On PR (open/sync/reopen):
+#     build (lint·typecheck·unit·sanity)
+#       └── e2e-local (mocked /api/lead)
+#             └── pr-preview (gated CF Pages preview, sticky comment with URL)
+#
+#   On PR closed (merged or not):
+#     pr-preview-cleanup (delete every CF deployment for the head branch)
+#
+#   On push (main / develop / release/**):
+#     build → e2e-local → resolve-env → deploy → e2e-deployed → rollback?
+#
+# Branch → Pages env mapping (push deploy):
+#   main         → Production (env: prod)
+#   develop      → Preview alias `develop.<project>.pages.dev` (env: dev)
+#   release/**   → Preview alias `release-<name>.<project>.pages.dev` (env: staging)
+#
+# PR previews use the literal head ref as the CF `--branch`, producing a
+# `<slug>.<project>.pages.dev` alias that's stable for the life of the PR.
+#
+# Required GitHub repository secrets:
+#   CLOUDFLARE_API_TOKEN     — token with "Pages: Edit"
+#   CLOUDFLARE_ACCOUNT_ID    — Cloudflare account id
+#   E2E_TEST_MODE_TOKEN      — shared secret matched by functions/api/lead.ts
+#                              when `X-Test-Mode` header is present (deployed E2E only)
+#
+# Required GitHub repository variables:
+#   PAGES_PROJECT_NAME       — Cloudflare Pages project name (e.g. "jc-website")
+#
+# Required GitHub environment variables (per env: dev/staging/prod):
+#   VITE_SITE_URL            — public site URL for that environment
+#   E2E_BASE_URL             — URL the deployed-E2E job hits (usually same as VITE_SITE_URL)
+#
+# Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN, E2E_TEST_MODE_TOKEN) are NOT managed
+# here — push manually:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
+#   wrangler pages secret put E2E_TEST_MODE_TOKEN       --project-name=jc-website
 
 on:
   push:
@@ -15,23 +50,59 @@ on:
       - "**/.env.example"
       - ".vscode/**"
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [main, develop, "release/**"]
-    paths-ignore: *docs-ignore
+    # NOTE: deliberately no `paths-ignore` here. GitHub evaluates
+    # paths-ignore on `pull_request` against the *current* head↔base diff for
+    # every activity (including `closed`). If a PR introduced code changes
+    # earlier, deployed a preview, and then reverted to a docs-only diff
+    # before closing, a path-filtered `closed` event would NOT fire and
+    # `pr-preview-cleanup` would never run — leaking the preview deployment.
+    # A docs-only PR running the full pipeline (~10 min of CI) is a small
+    # price to pay for the cleanup invariant. Push events (below) keep
+    # paths-ignore because there's no per-event cleanup contract there.
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target environment (manual deploy)"
+        required: true
+        type: choice
+        options: [dev, staging, prod]
 
-# Cancel superseded runs on the same ref to save minutes.
+# Cancel superseded runs on the same ref ONLY for in-progress PR validation
+# (opened/synchronize/reopened). Push/dispatch runs the deploy → e2e-deployed
+# → rollback chain and must never be canceled mid-flight: canceling between
+# deploy and rollback would leave a bad deployment live with no chance to
+# roll back. The `closed` action is also excluded so a quick reopen/sync
+# cannot cancel pr-preview-cleanup mid-DELETE and leak preview deployments.
+#
+# `closed` events live in a SEPARATE concurrency group from validation runs.
+# A shared group (`ci-${ref}`) would queue pr-preview-cleanup behind any
+# in-progress build/e2e run on the same ref — and since cancel-in-progress
+# is false for `closed`, it would sit waiting instead of cleaning up
+# promptly, leaving preview deployments alive longer than needed.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && 'cleanup' || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
+  # Workflow-level default = least privilege. Individual jobs grant only what
+  # they need. Pushing write scopes down to the jobs that need them keeps the
+  # deploy/rollback chain (and any future jobs added to this workflow) from
+  # silently inheriting permissions to mutate PRs/issues.
   contents: read
-  checks: write
 
 jobs:
   build:
-    name: Lint · Test · Build
+    name: Lint · Typecheck · Test · Build
+    # Skip on PR-close events — those only need the cleanup job below.
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # dorny/test-reporter creates a check run with the Vitest results.
+      checks: write
     steps:
       - uses: actions/checkout@v4
 
@@ -40,25 +111,18 @@ jobs:
           node-version: 20
           cache: npm
 
-      # `npm ci` is the deterministic install for CI — fails if package-lock.json
-      # is out of sync rather than silently rewriting it.
       - name: Install dependencies
         run: npm ci
 
       - name: Lint (ESLint + jsx-a11y + i18next/no-literal-string)
         run: npm run lint
 
-      # Typecheck both the app (tsconfig.app.json) and the Cloudflare Pages
-      # Functions (functions/tsconfig.json). Keeps the "validates ... types"
-      # claim in the workflow header honest.
       - name: Typecheck (tsc --noEmit)
         run: npm run typecheck
 
       - name: Test (Vitest unit + vitest-cucumber BDD)
         run: npm run test:ci
 
-      # Renders a per-test inline report on the PR check (via JUnit XML).
-      # `if: always()` so failed tests still produce the report.
       - name: Publish test report
         if: always()
         uses: dorny/test-reporter@v1
@@ -76,21 +140,16 @@ jobs:
           path: test-results/junit.xml
           retention-days: 7
 
-      - name: Build (frontend + Pages Functions)
-        # CI build is a sanity check, not a deploy. Provide safe defaults for the
-        # %VITE_SITE_URL% / %VITE_ROBOTS% placeholders in index.html so Vite's HTML
-        # transform doesn't choke on undefined %TOKENS% (decodeURI on "%VI..." throws).
-        # The Deploy workflow overrides these per environment.
+      - name: Build (frontend + Pages Functions) — sanity check
+        # Sanity build only — deploy job rebuilds with per-env values.
         env:
           VITE_SITE_URL: http://localhost
           VITE_ROBOTS: noindex, nofollow
         run: npm run build
 
-  e2e:
-    name: E2E · Playwright-BDD + axe
-    # Only on push to integration branches — keeps PRs fast. Local devs can run
-    # `npm run test:e2e` against the same suite.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+  e2e-local:
+    name: E2E · Mocked (PR feedback)
+    if: github.event.action != 'closed'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,7 +164,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Cache the Playwright browser binaries to avoid the ~150MB download every run.
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         id: pw-cache
@@ -114,20 +172,608 @@ jobs:
           key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install Playwright (chromium + system deps)
-        if: steps.pw-cache.outputs.cache-hit != 'true'
+        if: steps.pw-cache.outputs['cache-hit'] != 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Install Playwright system deps (cache hit)
-        if: steps.pw-cache.outputs.cache-hit == 'true'
+        if: steps.pw-cache.outputs['cache-hit'] == 'true'
         run: npx playwright install-deps chromium
 
-      - name: Run E2E (playwright-bdd + axe-core)
+      - name: Run E2E (mocked /api/lead via page.route)
         run: npm run test:e2e
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-local
           path: playwright-report/
           retention-days: 7
+
+  # ---- PR preview deploy (gated on tests) ---------------------------------
+  pr-preview:
+    name: Deploy PR preview
+    # Only on PR open/sync/reopen, only from same-repo branches (forks have no
+    # access to CLOUDFLARE_API_TOKEN), only for sanctioned head-branch prefixes
+    # so we don't preview-deploy random branches by accident.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.action != 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (
+        startsWith(github.event.pull_request.head.ref, 'feature/') ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      )
+    needs: [build, e2e-local]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Sticky PR comment with the preview URL. The github-script step uses
+      # github.rest.issues.{list,create,update}Comment which is scoped to
+      # `issues` even when targeting a PR; `pull-requests: write` alone is
+      # not sufficient and would 403.
+      issues: write
+      pull-requests: write
+    # Cancel superseded previews when new commits arrive on the same PR.
+    concurrency:
+      group: pages-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # Compute the CF Pages alias for this branch. CF lowercases the branch and
+      # replaces non-[a-z0-9] runs with single dashes, then truncates to 63 chars.
+      # The result is the predictable alias URL we bake into VITE_SITE_URL so OG
+      # tags reference the correct preview origin (it stays noindexed regardless).
+      - name: Compute preview alias
+        id: alias
+        env:
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          slug=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-63)
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "url=https://${slug}.${PROJECT}.pages.dev" >> "$GITHUB_OUTPUT"
+
+      - name: Build (preview, noindex)
+        env:
+          VITE_SITE_URL: ${{ steps.alias.outputs.url }}
+          VITE_ROBOTS: noindex, nofollow
+        run: npm run build
+
+      # Stamp preview build with current SHA. On `pull_request` events,
+      # github.sha is the synthetic merge-commit SHA (HEAD of refs/pull/N/merge),
+      # NOT the PR head commit that we actually checked out and built. Use the
+      # head SHA so /build-info.json on the preview matches what was actually
+      # deployed. Not used by current PR pipeline (preview doesn't run deployed
+      # E2E), but kept consistent with the prod deploy so future preview-E2E
+      # or manual checks can fingerprint the served build.
+      - name: Stamp preview build with commit SHA
+        run: printf '{"sha":"%s"}\n' "${{ github.event.pull_request.head.sha }}" > dist/build-info.json
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy dist
+            --project-name=${{ vars.PAGES_PROJECT_NAME }}
+            --branch=${{ github.event.pull_request.head.ref }}
+
+      # Sticky comment: create on first run, update on every push so the PR
+      # always shows one canonical preview comment instead of a wall of them.
+      - name: Comment preview URL on PR
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.alias.outputs.url }}
+          DEPLOY_URL: ${{ steps.deploy.outputs['deployment-url'] }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const previewUrl = process.env.PREVIEW_URL;
+            const deployUrl = process.env.DEPLOY_URL || previewUrl;
+            const sha = (process.env.SHA || '').slice(0, 7);
+            const marker = '<!-- pages-preview-comment -->';
+            const body = [
+              marker,
+              '🚀 **Cloudflare Pages preview deployed**',
+              '',
+              `- Branch alias: ${previewUrl}`,
+              `- Latest deploy: ${deployUrl}`,
+              `- Commit: \`${sha}\``,
+              '',
+              '_This preview is automatically removed when the PR is closed._',
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  # ---- PR preview cleanup (on PR close, merged or not) -------------------
+  pr-preview-cleanup:
+    name: Cleanup PR preview
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.action == 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (
+        startsWith(github.event.pull_request.head.ref, 'feature/') ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Same rationale as pr-preview: github.rest.issues.* manipulates the
+      # sticky comment, and that API requires the issues scope.
+      issues: write
+      pull-requests: write
+    # Do NOT cancel cleanup; if multiple closures arrive, run them serially.
+    concurrency:
+      group: pages-preview-cleanup-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # Page through preview deployments and delete every one whose trigger
+      # branch matches this PR's head ref. CF removes the branch alias once
+      # the last deployment for that branch is gone.
+      - name: Delete preview deployments for branch
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -eu
+
+          API="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects/${PROJECT}/deployments"
+          AUTH="Authorization: Bearer ${CF_API_TOKEN}"
+          TOTAL=0
+          PAGE=1
+
+          while :; do
+            RESP=$(curl -fsS -H "$AUTH" "${API}?env=preview&per_page=25&page=${PAGE}")
+            echo "$RESP" | jq -e '.success == true' >/dev/null || {
+              echo "::error::Cloudflare list-deployments returned success:false on page $PAGE"
+              echo "$RESP" | jq '.errors'
+              exit 1
+            }
+            COUNT=$(echo "$RESP" | jq '.result | length')
+            if [ "$COUNT" -eq 0 ]; then break; fi
+
+            IDS=$(echo "$RESP" | jq -r --arg b "$BRANCH" \
+              '.result[] | select(.deployment_trigger.metadata.branch == $b) | .id')
+
+            for ID in $IDS; do
+              echo "Deleting deployment $ID (branch=$BRANCH)"
+              # `curl -fsS` covers HTTP errors; we don't assert success==true
+              # on DELETE because CF returns 200 with an empty result on success
+              # and we don't want a single 404 (already-deleted) to fail cleanup.
+              if curl -fsS -X DELETE -H "$AUTH" "${API}/${ID}?force=true" >/dev/null; then
+                TOTAL=$((TOTAL + 1))
+              else
+                echo "  ::warning::failed to delete $ID"
+              fi
+            done
+
+            if [ "$COUNT" -lt 25 ]; then break; fi
+            PAGE=$((PAGE + 1))
+          done
+
+          echo "Deleted $TOTAL deployment(s) for branch '$BRANCH'."
+
+      - name: Mark preview comment as torn down
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- pages-preview-comment -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (!existing) return;
+            const body = [
+              marker,
+              '🧹 **Cloudflare Pages preview removed**',
+              '',
+              '_This PR is closed; all preview deployments for the head branch have been deleted._',
+            ].join('\n');
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body,
+            });
+
+  resolve-env:
+    name: Resolve target env
+    if: github.event_name != 'pull_request'
+    needs: [build, e2e-local]
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+    steps:
+      - id: pick
+        # Pages branch ↔ env mapping is bidirectional. The deploy job below
+        # always passes `--branch=${{ github.ref_name }}` to wrangler, and the
+        # rollback bookkeeping queries Cloudflare for "the previous successful
+        # deployment on this branch". If a workflow_dispatch run picked a
+        # `target_env` that didn't match the ref it was dispatched from, the
+        # `--branch` flag would lie about which Pages branch is receiving the
+        # build, the GitHub `environment:` would lock the wrong secrets, and
+        # rollback would target the wrong branch's history. Enforce the
+        # mapping so the rest of the pipeline can rely on `github.ref_name`
+        # being the correct Pages branch for `target`.
+        run: |
+          set -euo pipefail
+          ref='${{ github.ref }}'
+          event='${{ github.event_name }}'
+          if [ "$event" = "workflow_dispatch" ]; then
+            target='${{ inputs.target_env }}'
+            case "$target" in
+              prod)
+                [ "$ref" = "refs/heads/main" ] || {
+                  echo "::error::workflow_dispatch target=prod requires ref=refs/heads/main (got $ref)"; exit 1; } ;;
+              staging)
+                [[ "$ref" == refs/heads/release/* ]] || {
+                  echo "::error::workflow_dispatch target=staging requires a refs/heads/release/* ref (got $ref)"; exit 1; } ;;
+              dev)
+                [ "$ref" = "refs/heads/develop" ] || {
+                  echo "::error::workflow_dispatch target=dev requires ref=refs/heads/develop (got $ref)"; exit 1; } ;;
+              *)
+                echo "::error::Unknown target_env input: $target"; exit 1 ;;
+            esac
+            echo "target=$target" >> "$GITHUB_OUTPUT"
+          elif [ "$ref" = "refs/heads/main" ]; then
+            echo "target=prod" >> "$GITHUB_OUTPUT"
+          elif [ "$ref" = "refs/heads/develop" ]; then
+            echo "target=dev" >> "$GITHUB_OUTPUT"
+          elif [[ "$ref" == refs/heads/release/* ]]; then
+            echo "target=staging" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No env mapping for ref $ref"; exit 1
+          fi
+
+  deploy:
+    name: Deploy Pages (${{ needs.resolve-env.outputs.target }})
+    needs: [build, e2e-local, resolve-env]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 10
+    outputs:
+      new_deployment_id: ${{ steps.deploy.outputs['deployment-id'] }}
+      new_deployment_url: ${{ steps.deploy.outputs['deployment-url'] }}
+      previous_deployment_id: ${{ steps.prev.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Resolve frontend env vars
+        id: vars
+        run: |
+          case "${{ needs.resolve-env.outputs.target }}" in
+            prod) echo "robots=index, follow"     >> "$GITHUB_OUTPUT" ;;
+            *)    echo "robots=noindex, nofollow" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # Capture the deployment currently live for THIS branch, so a downstream
+      # E2E failure can roll back to it. We list the most recent 25 deployments,
+      # pick the newest one whose deployment_trigger.metadata.branch matches the
+      # branch we're about to overwrite. If there is no prior deployment (first
+      # deploy ever for this branch), `id` stays empty and the rollback job is
+      # a no-op via its `if:` guard.
+      - name: Capture previous live deployment id
+        id: prev
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.ref_name }}
+        # Cloudflare's deployments endpoint caps per_page at 25, so we paginate
+        # until we find the most recent successful deploy for this branch or
+        # exhaust MAX_PAGES (covers ~125 cross-branch deployments — well past
+        # what any real cadence produces between two pushes to the same env).
+        # We also assert success==true on every response, because Cloudflare
+        # can return HTTP 200 with { success: false } for partial failures.
+        run: |
+          set -euo pipefail
+          MAX_PAGES=5
+          id=""
+          for page in $(seq 1 "$MAX_PAGES"); do
+            resp=$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments?per_page=25&page=$page")
+            echo "$resp" | jq -e '.success == true' >/dev/null || {
+              echo "::error::Cloudflare API returned success:false on page $page"
+              echo "$resp" | jq '.errors'
+              exit 1
+            }
+            id=$(echo "$resp" | jq -r --arg b "$BRANCH" '
+              [.result[]
+                | select(.deployment_trigger.metadata.branch == $b)
+                | select(.latest_stage.name == "deploy" and .latest_stage.status == "success")
+              ] | (.[0].id // "")
+            ')
+            if [ -n "$id" ]; then break; fi
+            # If the page was short, no point paging further.
+            count=$(echo "$resp" | jq '.result | length')
+            if [ "$count" -lt 25 ]; then break; fi
+          done
+          echo "Previous live deployment id for branch '$BRANCH': '${id:-<none>}'"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend (with Pages Functions in functions/)
+        env:
+          VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
+          VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
+        run: npm run build
+
+      # Stamp the build artifact with the current commit SHA so the post-deploy
+      # alias probe can verify the alias has actually switched to the new
+      # deployment (a 200 from the alias alone proves nothing — the previous
+      # deployment also serves 200 until propagation completes).
+      - name: Stamp build with commit SHA
+        run: |
+          set -euo pipefail
+          printf '{"sha":"%s"}\n' "${{ github.sha }}" > dist/build-info.json
+          cat dist/build-info.json
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy dist
+            --project-name=${{ vars.PAGES_PROJECT_NAME }}
+            --branch=${{ github.ref_name }}
+
+  e2e-deployed:
+    name: E2E · Live deployed URL
+    needs: [resolve-env, deploy]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 15
+    outputs:
+      # `true` only when the Playwright run itself failed (i.e., the deployed
+      # build is actually broken from the user's perspective). Pre-Playwright
+      # failures — missing vars.E2E_BASE_URL, empty wrangler-action
+      # deployment-url, alias propagation timeout in the probe step, etc. —
+      # leave this empty/false so we don't roll back a healthy new deployment
+      # over a CI configuration glitch. The rollback job keys off this output
+      # rather than `needs.e2e-deployed.result == 'failure'` for that reason.
+      playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright (chromium + system deps)
+        if: steps.pw-cache.outputs['cache-hit'] != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright system deps (cache hit)
+        if: steps.pw-cache.outputs['cache-hit'] == 'true'
+        run: npx playwright install-deps chromium
+
+      # Pages deployments take a moment to propagate to their alias. A 200 from
+      # the alias is not enough — the alias keeps serving the *previous*
+      # deployment until propagation completes, and the deployed E2E suite
+      # would silently validate the old build. We require the alias to serve
+      # /build-info.json with the current commit SHA before E2E runs. The
+      # deployment-specific URL is also probed to confirm the build is live.
+      - name: Wait for deployment + alias to serve current SHA
+        env:
+          DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
+          ALIAS_URL: ${{ vars.E2E_BASE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Defensively normalize URLs from GH/CF variable stores: strip
+          # leading/trailing whitespace (newlines and spaces can sneak into
+          # `vars.*` values without being visible in the UI) and remove all
+          # trailing slashes so probes don't end up like host//build-info.json.
+          # Mirrors normalizeBaseUrl in features/e2e/env.ts for parity.
+          normalize_url() {
+            local v="${1-}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            while [[ "$v" == */ ]]; do v="${v%/}"; done
+            printf '%s' "$v"
+          }
+          DEPLOYMENT_URL="$(normalize_url "${DEPLOYMENT_URL:-}")"
+          ALIAS_URL="$(normalize_url "${ALIAS_URL:-}")"
+          # Empty check runs AFTER normalization so a whitespace-only value
+          # is treated the same as an unset one.
+          if [ -z "$ALIAS_URL" ]; then
+            echo "vars.E2E_BASE_URL is not set (or is whitespace-only) for this environment; cannot probe alias."
+            exit 1
+          fi
+          if [ -z "$DEPLOYMENT_URL" ]; then
+            # Defensive: wrangler-action is expected to emit deployment-url,
+            # but if it doesn't (action regression, output rename, network
+            # truncation), probe_sha would otherwise loop curl-ing
+            # "/build-info.json" against an empty host until timeout, hiding
+            # the real failure under a generic "did not serve SHA" message.
+            echo "deployment-url output from wrangler-action was empty after normalization; cannot probe deployment URL."
+            exit 1
+          fi
+          SLEEP_SECONDS=2
+          MAX_ITERATIONS=45
+          probe_sha() {
+            local label="$1"
+            local url="$2"
+            local body="" sha=""
+            for i in $(seq 1 $MAX_ITERATIONS); do
+              # Bound each curl: --connect-timeout caps DNS/TCP/TLS handshake,
+              # --max-time caps the entire request. Without these, a single
+              # stalled iteration could hang past the job timeout.
+              body=$(curl -s --connect-timeout 5 --max-time 10 "$url/build-info.json" || true)
+              sha=$(echo "$body" | jq -r '.sha // empty' 2>/dev/null || true)
+              if [ "$sha" = "$EXPECTED_SHA" ]; then
+                echo "$label is serving SHA $EXPECTED_SHA (after $((i * SLEEP_SECONDS))s, ${i} attempt(s)): $url"
+                return 0
+              fi
+              sleep $SLEEP_SECONDS
+            done
+            echo "$label did not serve SHA $EXPECTED_SHA within $((MAX_ITERATIONS * SLEEP_SECONDS))s: $url" >&2
+            echo "Last response body (truncated):" >&2
+            echo "$body" | head -c 500 >&2
+            return 1
+          }
+          probe_sha "Deployment URL" "$DEPLOYMENT_URL"
+          probe_sha "Alias URL" "$ALIAS_URL"
+
+      # Split the deployed E2E into three steps so that ONLY the Playwright
+      # `playwright test` exit code controls the rollback decision below.
+      # Otherwise a preflight or bddgen failure (a CI/config-only issue,
+      # unrelated to the deployed build's actual health) would mark
+      # `playwright_failed=true` and revert traffic from a perfectly healthy
+      # new deployment.
+      - name: Preflight E2E base URL
+        env:
+          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+        run: node scripts/check-e2e-base-url.mjs
+
+      - name: Generate Playwright-BDD specs
+        run: npx bddgen
+
+      - name: Run Playwright against deployed URL (X-Test-Mode header)
+        id: playwright
+        continue-on-error: true
+        env:
+          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          E2E_TEST_MODE_TOKEN: ${{ secrets.E2E_TEST_MODE_TOKEN }}
+        run: npx playwright test --grep-invert @local-only
+
+      # Capture the Playwright step's outcome BEFORE we re-fail the job, so
+      # the rollback job can distinguish "Playwright found a real regression"
+      # from "the job failed for a CI/config reason that doesn't justify
+      # reverting traffic to the previous deployment."
+      - name: Record Playwright outcome
+        id: pw-outcome
+        if: always()
+        run: |
+          if [ "${{ steps.playwright.outcome }}" = "failure" ]; then
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Re-fail the job if Playwright failed (the `continue-on-error: true`
+      # above is purely so we can capture .outcome; we do NOT want the job
+      # to succeed when E2E fails).
+      - name: Fail job on Playwright failure
+        if: steps.playwright.outcome == 'failure'
+        run: |
+          echo "::error::Playwright E2E suite failed against the deployed URL."
+          exit 1
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-deployed
+          # In deployed mode trace/video/screenshot are disabled in
+          # playwright.config.ts so the X-Test-Mode shared secret can't leak
+          # via captured request headers. The remaining HTML report contains
+          # only test names/titles/timings/error messages — safe to upload.
+          path: playwright-report/
+          retention-days: 7
+
+  rollback:
+    name: Rollback Pages deployment
+    needs: [resolve-env, deploy, e2e-deployed]
+    # Fire only when:
+    #   1. the new deployment succeeded (deploy.result == 'success'),
+    #   2. the Playwright suite itself FAILED against it (per the
+    #      `playwright_failed` output of e2e-deployed — this is intentionally
+    #      narrower than `needs.e2e-deployed.result == 'failure'` so a CI/config
+    #      glitch in the e2e-deployed job doesn't roll back a healthy deploy),
+    #   3. and we captured a prior deployment id to roll back to. If
+    #      `previous_deployment_id` is empty (first deploy for this branch),
+    #      there's nothing to roll back.
+    if: >-
+      always()
+      && needs.deploy.result == 'success'
+      && needs.e2e-deployed.outputs.playwright_failed == 'true'
+      && needs.deploy.outputs.previous_deployment_id != ''
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-env.outputs.target }}
+    timeout-minutes: 5
+    steps:
+      - name: Roll back to previous deployment
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          PREV_ID: ${{ needs.deploy.outputs.previous_deployment_id }}
+          NEW_ID: ${{ needs.deploy.outputs.new_deployment_id }}
+        # Cloudflare can return HTTP 200 with { "success": false } for partial
+        # failures, so we assert success==true via `jq -e` and exit non-zero on
+        # failure — otherwise broken rollbacks look green in CI.
+        run: |
+          set -euo pipefail
+          echo "E2E failed against new deployment $NEW_ID — rolling back to $PREV_ID"
+          resp=$(curl -fsS -X POST \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments/$PREV_ID/rollback")
+          echo "$resp" | jq '{success, errors}'
+          echo "$resp" | jq -e '.success == true' >/dev/null || {
+            echo "::error::Rollback API call returned success:false"
+            exit 1
+          }
+          echo "Rollback complete. Live alias now points at $PREV_ID."

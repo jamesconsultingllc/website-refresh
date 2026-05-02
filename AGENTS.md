@@ -293,6 +293,47 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ---
 
+## Pull Request Review Workflow
+
+**Every PR must go through automated Copilot review until it has zero open comments.**
+
+### Required loop on PR creation
+
+1. **Open the PR** (e.g., `gh pr create ...`).
+2. **Request Copilot review immediately** — never wait for a human to ask.
+   - Preferred: `gh pr edit <PR#> --add-reviewer copilot-pull-request-reviewer`. The login is stable across repos; the `gh` CLI handles the bot reviewer assignment correctly.
+   - Avoid hardcoding bot node IDs in `requestReviews` GraphQL mutations. Bot IDs are repo-specific, can change, and `requestReviews` silently no-ops with a `success` response when the ID is wrong, leaving the PR with no reviewer attached. If you need GraphQL (e.g., bulk operations), look up the bot ID at runtime by reading `.author.id` from a prior review on the same repo:
+     ```bash
+     gh api graphql -f query='{ repository(owner: "OWNER", name: "REPO") { pullRequest(number: PR#) { reviews(last: 5) { nodes { author { __typename ... on Bot { id } } } } } } }'
+     ```
+3. **Watch for review comments** — poll PR status (`gh pr view <PR#> --json reviews` and the GraphQL `reviewThreads` field) or wait for the review event.
+4. **Address every comment**:
+   - Apply the requested change in code.
+   - **Search the codebase for the same pattern/issue elsewhere** and fix all occurrences in the same change — don't just patch the line the reviewer flagged.
+   - Run lint, typecheck, and tests.
+   - Commit and push.
+5. **Resolve the review threads you addressed** via GraphQL `resolveReviewThread`:
+   ```bash
+   gh api graphql -f query='
+     mutation($t: ID!) {
+       resolveReviewThread(input: { threadId: $t }) { thread { isResolved } }
+     }' -F t="<thread-node-id>"
+   ```
+6. **Re-request Copilot review** (same `gh pr edit --add-reviewer` from step 2 — re-adding a reviewer who already reviewed re-requests them).
+7. **Repeat steps 3–6** until a Copilot review returns with **zero new comments**.
+
+### Rules
+
+- **Do not merge with unresolved review comments.** A PR is not mergeable while any review thread is open or any new comment was posted on the latest commit. This applies even if branch protection allows admin-merge — admin-merge is for breaking deadlocks (e.g., stuck CI), never for bypassing review feedback.
+- **Never dismiss a review to bypass it.** `gh pr review --dismiss` and the GitHub "Dismiss review" action are reserved for stale reviews on superseded code (e.g., a reviewer approved an old commit and the PR has since been rewritten). They must never be used to silence unaddressed feedback. If you disagree with a comment, reply with the justification and resolve the thread — do not dismiss the review.
+- **Human reviewers are additive, not a substitute.** A human approval does NOT remove the requirement to clear Copilot comments. Both must be satisfied: zero unresolved Copilot threads AND any required human approvals. Run the same address → resolve → re-request loop on top of human reviews.
+- **Link to existing rules when addressing or pushing back on a comment.** When a fix is mandated by an existing rule (e.g., the ESLint `i18next/no-literal-string` rule in [`eslint.config.js`](eslint.config.js), TypeScript `strict` settings in `tsconfig.app.json`, or any future arch-test / dependency-cruiser config), cite the rule by file path and rule name in your commit message or thread reply. When pushing back on a comment because it conflicts with an existing rule, cite that rule rather than arguing from style.
+- **After every commit pushed to a PR branch**, automatically (a) resolve threads addressed by that commit and (b) re-request Copilot review. Do not wait to be asked.
+- **Never resolve a thread you did not address.** If Copilot flags something you intentionally won't change, post a reply explaining why first, then resolve.
+- **Search the codebase for the same pattern** when fixing a flagged issue and fix all occurrences in the same change, not just the line the reviewer flagged.
+
+---
+
 ## Core Principles (Priority Order)
 
 1. **Vertical Slices** — Implement features UI-to-datastore, not layer-by-layer
