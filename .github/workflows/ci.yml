@@ -337,14 +337,24 @@ jobs:
   # ---- PR preview cleanup (on PR close, merged or not) -------------------
   pr-preview-cleanup:
     name: Cleanup PR preview
+    # `release/*` is deliberately EXCLUDED from cleanup. Pushes to release
+    # branches deploy with `--branch=${{ github.ref_name }}` into Cloudflare
+    # Pages' preview environment (CF treats every non-production branch as
+    # preview). The cleanup step below filters by
+    # `deployment_trigger.metadata.branch == <PR head ref>`, so closing a
+    # release PR with `release/*` enabled here would delete the live
+    # staging deployment for that branch — the one production was about to
+    # promote from. That deploy must stay until the next push supersedes it
+    # or the branch is deleted. `hotfix/*` keeps cleanup because its only CF
+    # deployments come from the PR preview job (no `push` trigger covers
+    # `hotfix/**`), so closing the PR cleanly should remove them.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action == 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
       && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
+        startsWith(github.event.pull_request.head.ref, 'feature/')
+        || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
