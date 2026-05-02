@@ -79,6 +79,13 @@ permissions:
   contents: read
   checks: write
   pull-requests: write
+  # The pr-preview job uses actions/github-script with
+  # github.rest.issues.{list,create,update}Comment to manage a sticky PR
+  # comment. Issue/PR comment APIs live under `issues` and require
+  # `issues: write`, even when invoked against a PR — `pull-requests: write`
+  # alone is not sufficient and triggers 403s once explicit permissions are
+  # set on the workflow.
+  issues: write
 
 jobs:
   build:
