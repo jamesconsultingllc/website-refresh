@@ -19,8 +19,10 @@ interface Env {
   // Optional shared secret for E2E tests against the deployed environment.
   // When the request carries `X-Test-Mode: <token>` matching this value, the
   // function performs full input validation but skips the HubSpot fetch and
-  // returns a synthetic 200. NEVER set this to an empty string in production —
-  // the equality check below short-circuits when the env var is unset.
+  // returns a synthetic 200. The equality check below disables this path
+  // entirely when the env var is unset OR when it is set to an empty/
+  // whitespace-only string (the value is trimmed and length-checked before
+  // any comparison runs). Treat that as the safe default for production.
   E2E_TEST_MODE_TOKEN?: string;
 }
 

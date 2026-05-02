@@ -76,16 +76,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
+  # Workflow-level default = least privilege. Individual jobs grant only what
+  # they need. Pushing write scopes down to the jobs that need them keeps the
+  # deploy/rollback chain (and any future jobs added to this workflow) from
+  # silently inheriting permissions to mutate PRs/issues.
   contents: read
-  checks: write
-  pull-requests: write
-  # The pr-preview job uses actions/github-script with
-  # github.rest.issues.{list,create,update}Comment to manage a sticky PR
-  # comment. Issue/PR comment APIs live under `issues` and require
-  # `issues: write`, even when invoked against a PR — `pull-requests: write`
-  # alone is not sufficient and triggers 403s once explicit permissions are
-  # set on the workflow.
-  issues: write
 
 jobs:
   build:
@@ -94,6 +89,10 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # dorny/test-reporter creates a check run with the Vitest results.
+      checks: write
     steps:
       - uses: actions/checkout@v4
 
@@ -199,6 +198,14 @@ jobs:
     needs: [build, e2e-local]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Sticky PR comment with the preview URL. The github-script step uses
+      # github.rest.issues.{list,create,update}Comment which is scoped to
+      # `issues` even when targeting a PR; `pull-requests: write` alone is
+      # not sufficient and would 403.
+      issues: write
+      pull-requests: write
     # Cancel superseded previews when new commits arrive on the same PR.
     concurrency:
       group: pages-preview-${{ github.event.pull_request.number }}
@@ -318,6 +325,12 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Same rationale as pr-preview: github.rest.issues.* manipulates the
+      # sticky comment, and that API requires the issues scope.
+      issues: write
+      pull-requests: write
     # Do NOT cancel cleanup; if multiple closures arrive, run them serially.
     concurrency:
       group: pages-preview-cleanup-${{ github.event.pull_request.number }}
