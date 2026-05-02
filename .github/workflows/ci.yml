@@ -65,13 +65,15 @@ on:
         type: choice
         options: [dev, staging, prod]
 
-# Cancel superseded runs on the same ref ONLY for PRs. Push/dispatch (which run
-# the deploy → e2e-deployed → rollback chain) must never be canceled mid-flight:
-# canceling between deploy and rollback would leave a bad deployment live with
-# no chance to roll back. PR runs are pure validation and safe to cancel.
+# Cancel superseded runs on the same ref ONLY for in-progress PR validation
+# (opened/synchronize/reopened). Push/dispatch runs the deploy → e2e-deployed
+# → rollback chain and must never be canceled mid-flight: canceling between
+# deploy and rollback would leave a bad deployment live with no chance to
+# roll back. The `closed` action is also excluded so a quick reopen/sync
+# cannot cancel pr-preview-cleanup mid-DELETE and leak preview deployments.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
   contents: read
@@ -521,25 +523,40 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
 
-      # Pages deployments take a moment to propagate to their alias. Probe the
-      # deployment-specific URL until 200, then run E2E against the env URL.
-      - name: Wait for deployment URL to respond
+      # Pages deployments take a moment to propagate to their alias. Probe BOTH
+      # the deployment-specific URL AND the env alias URL until both return 200.
+      # Without the alias check, the deployed E2E suite (which targets the
+      # alias via E2E_BASE_URL) could pass against the *previous* live
+      # deployment while a bad new build is silently behind it — defeating the
+      # whole rollback gate. We require alias parity before E2E runs.
+      - name: Wait for deployment + alias to be live
         env:
           DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
+          ALIAS_URL: ${{ vars.E2E_BASE_URL }}
         run: |
           set -euo pipefail
+          if [ -z "${ALIAS_URL:-}" ]; then
+            echo "vars.E2E_BASE_URL is not set for this environment; cannot probe alias."
+            exit 1
+          fi
           SLEEP_SECONDS=2
           MAX_ITERATIONS=30
-          for i in $(seq 1 $MAX_ITERATIONS); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" "$DEPLOYMENT_URL" || true)
-            if [ "$code" = "200" ]; then
-              echo "Deployment is live (after $((i * SLEEP_SECONDS))s, ${i} attempt(s))."
-              exit 0
-            fi
-            sleep $SLEEP_SECONDS
-          done
-          echo "Deployment did not respond with 200 within $((MAX_ITERATIONS * SLEEP_SECONDS))s."
-          exit 1
+          probe() {
+            local label="$1"
+            local url="$2"
+            for i in $(seq 1 $MAX_ITERATIONS); do
+              code=$(curl -s -o /dev/null -w "%{http_code}" "$url" || true)
+              if [ "$code" = "200" ]; then
+                echo "$label is live (after $((i * SLEEP_SECONDS))s, ${i} attempt(s)): $url"
+                return 0
+              fi
+              sleep $SLEEP_SECONDS
+            done
+            echo "$label did not respond with 200 within $((MAX_ITERATIONS * SLEEP_SECONDS))s: $url"
+            return 1
+          }
+          probe "Deployment URL" "$DEPLOYMENT_URL"
+          probe "Alias URL" "$ALIAS_URL"
 
       - name: Run E2E against deployed URL (X-Test-Mode header)
         env:

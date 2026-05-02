@@ -47,6 +47,15 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [ -z "${BASE_URL:-}" ]; then
+            echo "vars.E2E_BASE_URL is not set on the prod environment; cannot run canary." >&2
+            exit 1
+          fi
+          if [ -z "${HUBSPOT_TOKEN:-}" ]; then
+            echo "secrets.HUBSPOT_PRIVATE_APP_TOKEN is not set on the prod environment; cannot verify round-trip." >&2
+            exit 1
+          fi
+
           email="canary+${RUN_ID}@${DOMAIN}"
           echo "Canary email: $email"
 
