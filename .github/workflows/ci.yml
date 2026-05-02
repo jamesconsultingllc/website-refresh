@@ -419,17 +419,44 @@ jobs:
       target: ${{ steps.pick.outputs.target }}
     steps:
       - id: pick
+        # Pages branch ↔ env mapping is bidirectional. The deploy job below
+        # always passes `--branch=${{ github.ref_name }}` to wrangler, and the
+        # rollback bookkeeping queries Cloudflare for "the previous successful
+        # deployment on this branch". If a workflow_dispatch run picked a
+        # `target_env` that didn't match the ref it was dispatched from, the
+        # `--branch` flag would lie about which Pages branch is receiving the
+        # build, the GitHub `environment:` would lock the wrong secrets, and
+        # rollback would target the wrong branch's history. Enforce the
+        # mapping so the rest of the pipeline can rely on `github.ref_name`
+        # being the correct Pages branch for `target`.
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "target=${{ inputs.target_env }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          set -euo pipefail
+          ref='${{ github.ref }}'
+          event='${{ github.event_name }}'
+          if [ "$event" = "workflow_dispatch" ]; then
+            target='${{ inputs.target_env }}'
+            case "$target" in
+              prod)
+                [ "$ref" = "refs/heads/main" ] || {
+                  echo "::error::workflow_dispatch target=prod requires ref=refs/heads/main (got $ref)"; exit 1; } ;;
+              staging)
+                [[ "$ref" == refs/heads/release/* ]] || {
+                  echo "::error::workflow_dispatch target=staging requires a refs/heads/release/* ref (got $ref)"; exit 1; } ;;
+              dev)
+                [ "$ref" = "refs/heads/develop" ] || {
+                  echo "::error::workflow_dispatch target=dev requires ref=refs/heads/develop (got $ref)"; exit 1; } ;;
+              *)
+                echo "::error::Unknown target_env input: $target"; exit 1 ;;
+            esac
+            echo "target=$target" >> "$GITHUB_OUTPUT"
+          elif [ "$ref" = "refs/heads/main" ]; then
             echo "target=prod" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+          elif [ "$ref" = "refs/heads/develop" ]; then
             echo "target=dev" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ github.ref }}" == refs/heads/release/* ]]; then
+          elif [[ "$ref" == refs/heads/release/* ]]; then
             echo "target=staging" >> "$GITHUB_OUTPUT"
           else
-            echo "No env mapping for ref ${{ github.ref }}"; exit 1
+            echo "::error::No env mapping for ref $ref"; exit 1
           fi
 
   deploy:
