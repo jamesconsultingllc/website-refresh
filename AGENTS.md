@@ -293,6 +293,49 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ---
 
+## Pull Request Review Workflow
+
+**Every PR must go through automated Copilot review until it has zero open comments.**
+
+### Required loop on PR creation
+
+1. **Open the PR** (e.g., `gh pr create ...`).
+2. **Request Copilot review immediately** — never wait for a human to ask.
+   - Use GraphQL `requestReviews` with `botIds: ["BOT_kgDOC9w8XQ"]` (the REST API rejects bots with 422).
+   ```bash
+   gh api graphql -f query='
+     mutation($pr: ID!) {
+       requestReviews(input: { pullRequestId: $pr, botIds: ["BOT_kgDOC9w8XQ"], union: true }) {
+         pullRequest { number }
+       }
+     }' -F pr="$(gh pr view <PR#> --json id -q .id)"
+   ```
+3. **Watch for review comments** — poll PR status (`gh pr view <PR#> --json reviews,reviewThreads`) or wait for the review event.
+4. **Address every comment**:
+   - Apply the requested change in code.
+   - **Search the codebase for the same pattern/issue elsewhere** and fix all occurrences in the same change — don't just patch the line the reviewer flagged.
+   - Run lint, typecheck, and tests.
+   - Commit and push.
+5. **Resolve the review threads you addressed** via GraphQL `resolveReviewThread`:
+   ```bash
+   gh api graphql -f query='
+     mutation($t: ID!) {
+       resolveReviewThread(input: { threadId: $t }) { thread { isResolved } }
+     }' -F t="<thread-node-id>"
+   ```
+6. **Re-request Copilot review** (same GraphQL mutation as step 2).
+7. **Repeat steps 3–6** until a Copilot review returns with **zero new comments**.
+
+### Rules
+
+- **Do not merge** until the latest Copilot review is clean (zero unresolved threads, no new comments on the latest commit).
+- **After every commit pushed to a PR branch**, automatically (a) resolve threads addressed by that commit and (b) re-request Copilot review. Do not wait to be asked.
+- **Never dismiss or ignore a comment** without either fixing it or replying with a justification before resolving the thread.
+- If Copilot flags something you intentionally won't change, post a reply explaining why, then resolve the thread.
+- Apply the same loop on top of human reviews when humans participate.
+
+---
+
 ## Core Principles (Priority Order)
 
 1. **Vertical Slices** — Implement features UI-to-datastore, not layer-by-layer
