@@ -6,8 +6,11 @@
 
 .DESCRIPTION
   Both sides MUST hold the same value or the test-mode short-circuit in
-  functions/api/lead.ts won't fire and Playwright will hit the real upstream
-  integration path.
+  functions/api/lead.ts won't fire. With a missing or mismatched token, the
+  function fails CLOSED with `403 test_mode_rejected` (it does NOT fall
+  through to the real HubSpot path), so a drift bug surfaces as deployed-
+  E2E failures rather than CRM pollution. Still, you want them in sync so
+  the deployed E2E suite can actually short-circuit and pass.
 
   Pages secrets only take effect on the NEXT deploy — push an empty commit
   or trigger workflow_dispatch after running this script.
@@ -99,14 +102,21 @@ try {
     #    repo). We set BOTH by default — setting only production after a
     #    rotation leaves non-prod deploys validating the old token while CI
     #    sends the new one (-> 403 test_mode_rejected on dev/staging).
+    #
+    # We pin Wrangler to the version this repo declares in package.json so
+    # secret rotation is reproducible: a breaking change in a future
+    # `wrangler@latest` (CLI rename, auth flow change, output format) won't
+    # silently break the script even when nothing in this repo has changed.
+    # Override with `$env:WRANGLER_VERSION` if you need to test a newer CLI.
+    $WranglerVersion = if ($env:WRANGLER_VERSION) { $env:WRANGLER_VERSION } else { '4.86.0' }
     $env:CLOUDFLARE_ACCOUNT_ID = $CfAccountId
-    $Token | npx --yes wrangler@latest pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject
+    $Token | npx --yes wrangler@$WranglerVersion pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject
     if ($LASTEXITCODE -ne 0) {
         throw "wrangler pages secret put (production) failed (exit $LASTEXITCODE)"
     }
 
     if (-not $SkipPreview) {
-        $Token | npx --yes wrangler@latest pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject --env=preview
+        $Token | npx --yes wrangler@$WranglerVersion pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject --env=preview
         if ($LASTEXITCODE -ne 0) {
             throw "wrangler pages secret put (preview) failed (exit $LASTEXITCODE)"
         }
