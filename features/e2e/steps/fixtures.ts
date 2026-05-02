@@ -18,10 +18,37 @@ export type ApiCall = {
   method: string;
   postData: string | null;
   contentType: string | null;
-  // Only populated in deployed mode where the request is allowed to reach the
-  // real /api/lead Pages Function (via `route.fetch` + `route.fulfill`). Local
-  // mode synthesizes a response via `route.fulfill` without ever calling the
-  // network, so there is no observed response body to record.
+  // Populated for the matching POST /api/lead request when the route
+  // handler successfully fulfills (local mode) or observes a real response
+  // (deployed mode). NOT populated for the negative-path steps:
+  //   - `the lead endpoint cannot be reached` aborts via `route.abort`
+  //     and never produces a response at all.
+  //   - `the lead endpoint returns HTTP 500` DOES fulfill a response
+  //     (`route.fulfill({ status: 500, ... })`), but its handler never
+  //     copies that fulfilled response onto the recorded `ApiCall`, so
+  //     the fields stay unset. Success-only assertions don't run on the
+  //     500 scenario anyway; if you add assertions around the 500 path
+  //     later, populate these fields from inside that step's handler.
+  // Treat these as optional everywhere except the `lead API response
+  // confirms a successful submission` Then step.
+  //
+  // Local mode (success): written synchronously alongside the request
+  //   inside the `route.fulfill` handler.
+  //
+  // Deployed mode (success): written asynchronously by a
+  //   `page.on('response')` listener (see `the lead endpoint will return
+  //   ok` step). The route handler itself only injects the X-Test-Mode
+  //   header via `route.continue` and returns immediately, leaving the
+  //   request/response flow entirely browser-side. Assertions that depend
+  //   on these fields MUST poll until the listener fires (`expect.poll`
+  //   on the recorded `responseStatus`/`responseBody`). Note that
+  //   `page.waitForResponse` is NOT a substitute: it resolves on the
+  //   network response event, but the listener that copies status/body
+  //   onto the matching `ApiCall` runs in a separate microtask AFTER
+  //   `response.json()` resolves, so reading the call immediately after
+  //   `waitForResponse` resolves will still race against the populator.
+  //   Polling on the field itself is the only synchronization that
+  //   actually waits for the data the assertion reads.
   responseStatus?: number;
   responseBody?: unknown;
 };
