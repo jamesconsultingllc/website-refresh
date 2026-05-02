@@ -16,7 +16,7 @@
  * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
  * never share or race on the call log.
  */
-import { expect, type Route } from "@playwright/test";
+import { expect, type Request, type Response, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 import type { ApiCall } from "./fixtures";
@@ -37,16 +37,40 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
+  // Pair recorded requests with their responses by Playwright Request
+  // object identity. URL/method-based matching (or "first unresolved")
+  // mis-pairs when overlapping submissions to the same URL are in flight,
+  // because responses don't necessarily arrive in request order. The
+  // Request object that `route.request()` exposes is the SAME instance
+  // that `response.request()` returns later, so a WeakMap keyed by the
+  // Request gives us an unambiguous, GC-friendly mapping. The map is
+  // scoped to this step closure -> per scenario, never shared across
+  // tests.
+  const callByRequest = new WeakMap<Request, ApiCall>();
+
   // Always record the outbound request so contract assertions still work.
-  // In deployed mode we observe the live request and let it hit the real
-  // /api/lead function (with X-Test-Mode injected on this request only — not
-  // global, to avoid leaking the token to third-party origins). We also
-  // capture the response body so the test can assert the function actually
-  // took the test-mode short-circuit (`testMode: true`); without that
-  // assertion, a missing/mismatched E2E_TEST_MODE_TOKEN on the deployed env
-  // would silently route through to real HubSpot and pollute the CRM while
-  // the E2E suite still passes.
-  // In local mode we fulfill with a canned 200 response.
+  //
+  // Deployed mode (E2E_BASE_URL set):
+  //   - Route handler does header injection ONLY (`route.continue({ headers })`).
+  //     No `route.fetch` round-trip in the Node-side test runner. That round
+  //     trip created a race: the route handler stayed `await`ing on
+  //     `route.fetch` -> `response.json()` -> `route.fulfill`, while the page's
+  //     own fetch had already resolved (the form rendered the success state),
+  //     and Playwright tore down the route handler with
+  //     "Target page, context or browser has been closed". The handler is now
+  //     fire-and-forget from the page's perspective.
+  //   - Response capture moves to a `page.on('response')` listener so the
+  //     browser-side request/response flow stays untouched. Body buffering
+  //     happens against the resource cache while the page is still alive
+  //     (the test body keeps it open until the polling assertion completes).
+  //   - The X-Test-Mode token is scoped to this URL pattern, so it never
+  //     leaks to third-party origins (Google Fonts, HubSpot embeds, etc.).
+  //   - We still assert `testMode: true` in the response body so a missing or
+  //     mismatched E2E_TEST_MODE_TOKEN on the deployed env can't silently
+  //     route submissions through to real HubSpot.
+  //
+  // Local mode: unchanged — `route.fulfill` with a canned 200 body. No real
+  // network. Response is recorded synchronously alongside the request.
   await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
     const call: ApiCall = {
@@ -56,17 +80,11 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       contentType: await req.headerValue("content-type"),
     };
     apiCalls.push(call);
+    callByRequest.set(req, call);
     if (useDeployed) {
       const headers = { ...req.headers() };
       if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
-      const response = await route.fetch({ headers });
-      call.responseStatus = response.status();
-      try {
-        call.responseBody = await response.json();
-      } catch {
-        call.responseBody = undefined;
-      }
-      await route.fulfill({ response });
+      await route.continue({ headers });
     } else {
       // Mirror what we fulfill so the response-assertion step can verify a
       // consistent shape in local mode too. Otherwise the assertion is
@@ -81,6 +99,41 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       });
     }
   });
+
+  if (useDeployed) {
+    // Pair the recorded request with its response by Request-object identity
+    // (see WeakMap above). Filtering by URL/method first is just a fast path
+    // to avoid `response.json()` work for unrelated traffic; the actual pair
+    // is resolved via `callByRequest.get(req)` and so cannot mis-pair across
+    // overlapping in-flight submissions.
+    page.on("response", async (response: Response) => {
+      const req = response.request();
+      if (req.method() !== "POST" || !response.url().endsWith("/api/lead")) {
+        return;
+      }
+      const match = callByRequest.get(req);
+      if (!match || match.responseStatus !== undefined) {
+        // Either we never recorded this request (unrelated /api/lead from
+        // some other route handler) or the response listener already fired
+        // for it (defensive against duplicate response events).
+        return;
+      }
+      // Read the body NOW while the page (and resource cache) is still alive.
+      // The polling assertion in the corresponding Then step keeps the test
+      // body — and therefore the page — open until this completes. If the
+      // page does close mid-read (defensive: out-of-band scenario timeout),
+      // we swallow the error rather than failing the listener; the assertion
+      // will report a clearer "responseStatus undefined" failure.
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        body = undefined;
+      }
+      match.responseStatus = response.status();
+      match.responseBody = body;
+    });
+  }
 });
 
 Given("the lead endpoint cannot be reached", async ({ page, apiCalls }) => {
@@ -189,9 +242,16 @@ Then("the lead API response confirms a successful submission", async ({ apiCalls
   // through to real HubSpot, pollute the CRM, and still let the success UI
   // render. In local mode we mirror the canned mock body so the same
   // assertion shape works in both modes.
-  expect(apiCalls.length).toBeGreaterThan(0);
-  const last = apiCalls[apiCalls.length - 1];
-  expect(last.responseStatus).toBe(200);
+  //
+  // In deployed mode the response is populated asynchronously by the
+  // `page.on('response')` listener registered in the matching Given step, so
+  // we poll until the last apiCall has `responseStatus` set rather than
+  // reading it once and racing the listener. `expect.poll` keeps the test
+  // body — and therefore the page — alive until the body has been buffered.
+  await expect
+    .poll(() => apiCalls.at(-1)?.responseStatus, { timeout: 5_000 })
+    .toBe(200);
+  const last = apiCalls.at(-1)!;
   if (useDeployed) {
     expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
   } else {
