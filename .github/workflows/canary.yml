@@ -14,7 +14,8 @@ name: Nightly canary
 #   HUBSPOT_PRIVATE_APP_TOKEN  — same token as the Pages function (needs
 #                                crm.objects.contacts.read/write to delete)
 #
-# Required GitHub repository variables (in the `prod` environment):
+# Required GitHub Actions variables (configured on the `prod` environment, since
+# the `canary` job runs with `environment: prod` and reads these via `vars.*`):
 #   E2E_BASE_URL               — base URL of the live site (e.g. https://jamesconsulting.biz)
 #   CANARY_EMAIL_DOMAIN        — domain to use for canary emails
 #                                (e.g. `canary.jamesconsulting.test` — should be
