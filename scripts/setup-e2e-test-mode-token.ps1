@@ -32,6 +32,14 @@
 .PARAMETER Environments
   GitHub environments to set the secret on. Default: dev, staging, prod.
 
+  Subsets are only allowed when -ExistingToken is supplied — the script's
+  default mode generates a FRESH token and writes it to BOTH Cloudflare
+  Pages environments (production + preview), so updating only a subset of
+  GitHub environments would leave the omitted ones sending the OLD token
+  while Pages validates the NEW one (-> 403 test_mode_rejected on the
+  omitted envs' deployed E2E). Pass -ExistingToken when you genuinely
+  need to propagate an already-rotated token to one missing environment.
+
 .PARAMETER ExistingToken
   Reuse an existing token instead of generating a fresh one. Has NO env-var
   default — the script's primary purpose is rotation, and silently re-using
@@ -52,8 +60,12 @@
   ./scripts/setup-e2e-test-mode-token.ps1 -Repo org/repo -CfAccountId abc123 -CfProject my-site
 
 .EXAMPLE
+  # Propagate a previously-rotated token to a single GitHub environment
+  # whose secret got out of sync (e.g. someone added a new `dev` env after
+  # the last rotation). -ExistingToken is REQUIRED for subset rotations
+  # so we don't strand the omitted envs on the old token.
   $env:REPO='org/repo'; $env:CLOUDFLARE_ACCOUNT_ID='abc123'; $env:PAGES_PROJECT_NAME='my-site'
-  ./scripts/setup-e2e-test-mode-token.ps1 -Environments dev
+  ./scripts/setup-e2e-test-mode-token.ps1 -Environments dev -ExistingToken $env:E2E_TEST_MODE_TOKEN -SkipPreview
 
 .NOTES
   Requires: gh CLI (authed), npx wrangler (authed against the CF account).
@@ -84,10 +96,39 @@ Require-Param 'Repo' $Repo
 Require-Param 'CfAccountId' $CfAccountId
 Require-Param 'CfProject' $CfProject
 
+# Guard against the "subset rotation strands omitted envs" footgun. If the
+# caller is generating a fresh token (the default) but only updating a
+# subset of GitHub environments, the omitted environments will keep
+# sending the OLD token to Pages — which now validates the NEW one — and
+# their deployed E2E will start failing with 403 test_mode_rejected. The
+# only safe subset use-case is propagating an already-rotated token to a
+# missing/new environment, which requires -ExistingToken.
+$DefaultEnvironments = @('dev', 'staging', 'prod')
+$missing = $DefaultEnvironments | Where-Object { $_ -notin $Environments }
+if ($missing.Count -gt 0 -and [string]::IsNullOrWhiteSpace($ExistingToken)) {
+    throw ("Refusing to rotate to a fresh token while omitting GitHub environments: $($missing -join ', '). " +
+           "Either include all environments ($($DefaultEnvironments -join ', ')) or pass -ExistingToken to propagate " +
+           "an already-rotated token to the listed subset.")
+}
+
 # Generate a 32-byte random hex token unless the caller supplied one.
 # Uses .NET RandomNumberGenerator for cross-platform crypto-quality entropy
 # (avoids dependency on `openssl` which isn't on Windows by default).
 if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
+    # Refuse subset -Environments when generating a fresh token. The CF
+    # Pages secret is shared by every environment that runs deployed E2E
+    # (dev/staging/prod all hit the same Pages project), so rotating to a
+    # new value while leaving any GitHub env secret on the OLD value would
+    # leave the omitted env's deployed E2E job failing with `403
+    # test_mode_rejected` until it's rotated separately. Subset is only
+    # sensible when pushing a KNOWN existing value (-ExistingToken).
+    $defaultEnvs = @('dev', 'staging', 'prod')
+    $missing = @($defaultEnvs | Where-Object { $_ -notin $Environments })
+    if ($missing.Count -gt 0) {
+        throw ("-Environments must include all of [$(($defaultEnvs) -join ', ')] when generating a fresh token (missing: $($missing -join ', ')). " +
+               "The Cloudflare Pages secret is shared across environments, so rotating without updating every GitHub env secret would break the omitted envs with 403 test_mode_rejected. " +
+               "Pass -ExistingToken to push a known value to a subset.")
+    }
     $bytes = [byte[]]::new(32)
     [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
     $Token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
@@ -96,17 +137,17 @@ if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
 }
 
 try {
-    # 1. GitHub environment secrets
-    foreach ($env in $Environments) {
-        # gh reads the secret value from stdin when --body is omitted.
-        $Token | gh secret set E2E_TEST_MODE_TOKEN --repo $Repo --env $env | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "gh secret set failed for env=$env (exit $LASTEXITCODE)"
-        }
-        Write-Host "✓ gh secret set on $Repo env=$env"
-    }
+    # ORDERING: Cloudflare Pages secrets are written BEFORE GitHub env
+    # secrets. Pages secrets only take effect on the NEXT deploy, while
+    # GitHub env secrets are consumed by the very next CI run. If we wrote
+    # GitHub first and then `wrangler pages secret put` failed (auth /
+    # network / CLI regression), CI would immediately start sending the new
+    # token while the live Pages function still validates the old one —
+    # the exact `403 test_mode_rejected` drift this script exists to
+    # prevent. Failing on Pages BEFORE touching GitHub keeps both sides on
+    # the old token until a human can investigate.
 
-    # 2. Cloudflare Pages project secret. CF Pages has TWO environments:
+    # 1. Cloudflare Pages project secret. CF Pages has TWO environments:
     #    'production' (used by main-branch deploys) and 'preview' (used by
     #    every other branch, including `develop` and `release/*` in this
     #    repo). We set BOTH by default — setting only production after a
@@ -145,6 +186,24 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "wrangler pages secret put (preview) failed (exit $LASTEXITCODE)"
         }
+    }
+
+    # 2. GitHub environment secrets — written AFTER Pages so a Pages-side
+    # failure aborts before any GitHub state changes (see ORDERING note
+    # above). NOTE: a failure HERE, after Pages succeeded, leaves Pages
+    # holding the new token while one or more GitHub env secrets still
+    # hold the old. That's still a drift state, but a recoverable one:
+    # Pages secret values only go live on the next deploy, so as long as
+    # no redeploy is triggered before this script is re-run successfully,
+    # production traffic is unaffected. The `finally` block below does
+    # NOT roll Pages back, because we don't have the old token value.
+    foreach ($env in $Environments) {
+        # gh reads the secret value from stdin when --body is omitted.
+        $Token | gh secret set E2E_TEST_MODE_TOKEN --repo $Repo --env $env | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "gh secret set failed for env=$env (exit $LASTEXITCODE) — Pages secrets were already updated; re-run the script after fixing the gh issue, BEFORE redeploying Pages."
+        }
+        Write-Host "✓ gh secret set on $Repo env=$env"
     }
 }
 finally {
