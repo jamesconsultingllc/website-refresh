@@ -29,6 +29,7 @@ Feature: Contact form
       When I press the Send message button
       Then exactly one POST is sent to "/api/lead"
       And the request Content-Type is "application/json"
+      And the lead API response confirms a successful submission
       And the form shows a success confirmation
 
   Rule: Failures explain themselves with a destructive toast pointing at support email

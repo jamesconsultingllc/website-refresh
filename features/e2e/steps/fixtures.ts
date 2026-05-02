@@ -18,6 +18,12 @@ export type ApiCall = {
   method: string;
   postData: string | null;
   contentType: string | null;
+  // Only populated in deployed mode where the request is allowed to reach the
+  // real /api/lead Pages Function (via `route.fetch` + `route.fulfill`). Local
+  // mode synthesizes a response via `route.fulfill` without ever calling the
+  // network, so there is no observed response body to record.
+  responseStatus?: number;
+  responseBody?: unknown;
 };
 
 export const test = base.extend<{ apiCalls: ApiCall[] }>({

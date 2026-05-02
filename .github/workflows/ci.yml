@@ -228,6 +228,13 @@ jobs:
           VITE_ROBOTS: noindex, nofollow
         run: npm run build
 
+      # Stamp preview build with current SHA. Not used by current PR pipeline
+      # (preview doesn't run deployed E2E), but kept consistent with the prod
+      # deploy so future preview-E2E or manual checks can fingerprint the
+      # served build.
+      - name: Stamp preview build with commit SHA
+        run: printf '{"sha":"%s"}\n' "${{ github.sha }}" > dist/build-info.json
+
       - name: Deploy to Cloudflare Pages
         id: deploy
         uses: cloudflare/wrangler-action@v3
@@ -481,6 +488,16 @@ jobs:
           VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
         run: npm run build
 
+      # Stamp the build artifact with the current commit SHA so the post-deploy
+      # alias probe can verify the alias has actually switched to the new
+      # deployment (a 200 from the alias alone proves nothing — the previous
+      # deployment also serves 200 until propagation completes).
+      - name: Stamp build with commit SHA
+        run: |
+          set -euo pipefail
+          printf '{"sha":"%s"}\n' "${{ github.sha }}" > dist/build-info.json
+          cat dist/build-info.json
+
       - name: Deploy to Cloudflare Pages
         id: deploy
         uses: cloudflare/wrangler-action@v3
@@ -523,16 +540,17 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
 
-      # Pages deployments take a moment to propagate to their alias. Probe BOTH
-      # the deployment-specific URL AND the env alias URL until both return 200.
-      # Without the alias check, the deployed E2E suite (which targets the
-      # alias via E2E_BASE_URL) could pass against the *previous* live
-      # deployment while a bad new build is silently behind it — defeating the
-      # whole rollback gate. We require alias parity before E2E runs.
-      - name: Wait for deployment + alias to be live
+      # Pages deployments take a moment to propagate to their alias. A 200 from
+      # the alias is not enough — the alias keeps serving the *previous*
+      # deployment until propagation completes, and the deployed E2E suite
+      # would silently validate the old build. We require the alias to serve
+      # /build-info.json with the current commit SHA before E2E runs. The
+      # deployment-specific URL is also probed to confirm the build is live.
+      - name: Wait for deployment + alias to serve current SHA
         env:
           DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
           ALIAS_URL: ${{ vars.E2E_BASE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if [ -z "${ALIAS_URL:-}" ]; then
@@ -540,23 +558,28 @@ jobs:
             exit 1
           fi
           SLEEP_SECONDS=2
-          MAX_ITERATIONS=30
-          probe() {
+          MAX_ITERATIONS=45
+          probe_sha() {
             local label="$1"
             local url="$2"
+            local body="" sha=""
             for i in $(seq 1 $MAX_ITERATIONS); do
-              code=$(curl -s -o /dev/null -w "%{http_code}" "$url" || true)
-              if [ "$code" = "200" ]; then
-                echo "$label is live (after $((i * SLEEP_SECONDS))s, ${i} attempt(s)): $url"
+              # Don't fail on transient 4xx/5xx — just keep polling.
+              body=$(curl -s "$url/build-info.json" || true)
+              sha=$(echo "$body" | jq -r '.sha // empty' 2>/dev/null || true)
+              if [ "$sha" = "$EXPECTED_SHA" ]; then
+                echo "$label is serving SHA $EXPECTED_SHA (after $((i * SLEEP_SECONDS))s, ${i} attempt(s)): $url"
                 return 0
               fi
               sleep $SLEEP_SECONDS
             done
-            echo "$label did not respond with 200 within $((MAX_ITERATIONS * SLEEP_SECONDS))s: $url"
+            echo "$label did not serve SHA $EXPECTED_SHA within $((MAX_ITERATIONS * SLEEP_SECONDS))s: $url" >&2
+            echo "Last response body (truncated):" >&2
+            echo "$body" | head -c 500 >&2
             return 1
           }
-          probe "Deployment URL" "$DEPLOYMENT_URL"
-          probe "Alias URL" "$ALIAS_URL"
+          probe_sha "Deployment URL" "$DEPLOYMENT_URL"
+          probe_sha "Alias URL" "$ALIAS_URL"
 
       - name: Run E2E against deployed URL (X-Test-Mode header)
         env:
