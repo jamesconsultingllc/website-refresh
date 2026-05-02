@@ -29,9 +29,14 @@
   Reuse an existing token instead of generating a fresh one. Defaults to
   env var E2E_TEST_MODE_TOKEN if set.
 
-.PARAMETER IncludePreview
-  Also set the secret on the Cloudflare Pages 'preview' environment used by
-  branch deploys.
+.PARAMETER SkipPreview
+  Skip setting the secret on the Cloudflare Pages 'preview' environment.
+  The default is to set BOTH production and preview because branch deploys
+  (`develop` -> dev alias, `release/*` -> staging alias) run on Cloudflare's
+  preview environment, not production. Setting only production after a
+  rotation will leave non-prod deploys validating the OLD token while CI
+  sends the NEW one, which surfaces as `403 test_mode_rejected` in the
+  deployed E2E runs until the preview secret catches up.
 
 .EXAMPLE
   ./setup-e2e-test-mode-token.ps1 -Repo org/repo -CfAccountId abc123 -CfProject my-site
@@ -52,7 +57,7 @@ param(
     [string]$CfProject = $env:CF_PROJECT,
     [string[]]$Environments = @('dev', 'staging', 'prod'),
     [string]$ExistingToken = $env:E2E_TEST_MODE_TOKEN,
-    [switch]$IncludePreview
+    [switch]$SkipPreview
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,14 +93,19 @@ try {
         Write-Host "✓ gh secret set on $Repo env=$env"
     }
 
-    # 2. Cloudflare Pages project secret (production env).
+    # 2. Cloudflare Pages project secret. CF Pages has TWO environments:
+    #    'production' (used by main-branch deploys) and 'preview' (used by
+    #    every other branch, including `develop` and `release/*` in this
+    #    repo). We set BOTH by default — setting only production after a
+    #    rotation leaves non-prod deploys validating the old token while CI
+    #    sends the new one (-> 403 test_mode_rejected on dev/staging).
     $env:CLOUDFLARE_ACCOUNT_ID = $CfAccountId
     $Token | npx --yes wrangler@latest pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject
     if ($LASTEXITCODE -ne 0) {
-        throw "wrangler pages secret put failed (exit $LASTEXITCODE)"
+        throw "wrangler pages secret put (production) failed (exit $LASTEXITCODE)"
     }
 
-    if ($IncludePreview) {
+    if (-not $SkipPreview) {
         $Token | npx --yes wrangler@latest pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject --env=preview
         if ($LASTEXITCODE -ne 0) {
             throw "wrangler pages secret put (preview) failed (exit $LASTEXITCODE)"
@@ -112,4 +122,9 @@ finally {
 Write-Host ""
 Write-Host "Done. Trigger a redeploy so the Pages function picks up the new secret:"
 Write-Host "  git commit --allow-empty -m 'chore: redeploy after secret rotation' && git push"
-Write-Host "  # or: gh workflow run ci.yml -f target_env=<env>"
+Write-Host ""
+Write-Host "Or use workflow_dispatch — the CI workflow validates that target_env"
+Write-Host "matches the ref, so pass --ref alongside -f target_env:"
+Write-Host "  gh workflow run ci.yml --ref develop      -f target_env=dev"
+Write-Host "  gh workflow run ci.yml --ref release/<x>  -f target_env=staging"
+Write-Host "  gh workflow run ci.yml --ref main         -f target_env=prod"

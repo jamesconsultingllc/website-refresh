@@ -18,20 +18,27 @@ export type ApiCall = {
   method: string;
   postData: string | null;
   contentType: string | null;
-  // Populated for the matching POST /api/lead request.
+  // Populated for the matching POST /api/lead request when the route
+  // handler successfully fulfills (local mode) or observes a real response
+  // (deployed mode). NOT populated for steps that abort or short-circuit
+  // before a response — specifically `the lead endpoint cannot be reached`
+  // (route.abort) and `the lead endpoint returns HTTP 500` (success-only
+  // assertions don't run on those scenarios anyway). Treat these as
+  // optional everywhere except the `lead API response confirms a successful
+  // submission` Then step.
   //
-  // Local mode: written synchronously alongside the request inside the
-  //   `route.fulfill` handler, so the value is visible to assertions
-  //   immediately after the request is recorded.
+  // Local mode (success): written synchronously alongside the request
+  //   inside the `route.fulfill` handler.
   //
-  // Deployed mode: written asynchronously by a `page.on('response')`
-  //   listener (see `the lead endpoint will return ok` step). The route
-  //   handler itself only injects the X-Test-Mode header via
-  //   `route.continue` and returns immediately, leaving the request/response
-  //   flow entirely browser-side. Assertions that depend on these fields
-  //   must use `expect.poll` (or `page.waitForResponse`) to wait for the
-  //   listener to populate them — reading once and racing the listener will
-  //   intermittently observe `undefined` and fail with no useful diagnostic.
+  // Deployed mode (success): written asynchronously by a
+  //   `page.on('response')` listener (see `the lead endpoint will return
+  //   ok` step). The route handler itself only injects the X-Test-Mode
+  //   header via `route.continue` and returns immediately, leaving the
+  //   request/response flow entirely browser-side. Assertions that depend
+  //   on these fields must use `expect.poll` (or `page.waitForResponse`)
+  //   to wait for the listener to populate them — reading once and racing
+  //   the listener will intermittently observe `undefined` and fail with
+  //   no useful diagnostic.
   responseStatus?: number;
   responseBody?: unknown;
 };
