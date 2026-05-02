@@ -14,13 +14,21 @@ name: Nightly canary
 #   HUBSPOT_PRIVATE_APP_TOKEN  — same token as the Pages function (needs
 #                                crm.objects.contacts.read/write to delete)
 #
-# Required GitHub Actions variables (configured on the `prod` environment, since
-# the `canary` job runs with `environment: prod` and reads these via `vars.*`):
-#   E2E_BASE_URL               — base URL of the live site (e.g. https://jamesconsulting.biz)
-#   CANARY_EMAIL_DOMAIN        — domain to use for canary emails
-#                                (e.g. `canary.jamesconsulting.test` — should be
-#                                a domain you own / sink so HubSpot won't email
-#                                real humans). Falls back to "canary.jamesconsulting.test".
+# Required GitHub Actions variables (read via `vars.*`):
+#   E2E_BASE_URL               — REQUIRED. Base URL of the live site (e.g.
+#                                https://jamesconsulting.biz). The job will
+#                                fail fast if this is unset.
+#   CANARY_EMAIL_DOMAIN        — OPTIONAL. Domain used for canary email
+#                                local-parts (e.g. `canary.jamesconsulting.test`).
+#                                Should be a domain you own or sink so HubSpot
+#                                won't email real humans. Falls back to
+#                                "canary.jamesconsulting.test" when unset.
+#
+# Variable resolution: the canary job declares `environment: prod`, so any
+# variable defined on the `prod` GitHub environment is preferred — but `vars.*`
+# also reads repository-level variables, so either scope works in practice.
+# Prefer the `prod` environment scope for production secrets and the URL so
+# they aren't accidentally inherited by other workflows.
 
 on:
   schedule:
