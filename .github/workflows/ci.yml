@@ -75,8 +75,14 @@ on:
 # deploy and rollback would leave a bad deployment live with no chance to
 # roll back. The `closed` action is also excluded so a quick reopen/sync
 # cannot cancel pr-preview-cleanup mid-DELETE and leak preview deployments.
+#
+# `closed` events live in a SEPARATE concurrency group from validation runs.
+# A shared group (`ci-${ref}`) would queue pr-preview-cleanup behind any
+# in-progress build/e2e run on the same ref — and since cancel-in-progress
+# is false for `closed`, it would sit waiting instead of cleaning up
+# promptly, leaving preview deployments alive longer than needed.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && 'cleanup' || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
