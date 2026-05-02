@@ -677,13 +677,27 @@ jobs:
           probe_sha "Deployment URL" "$DEPLOYMENT_URL"
           probe_sha "Alias URL" "$ALIAS_URL"
 
-      - name: Run E2E against deployed URL (X-Test-Mode header)
+      # Split the deployed E2E into three steps so that ONLY the Playwright
+      # `playwright test` exit code controls the rollback decision below.
+      # Otherwise a preflight or bddgen failure (a CI/config-only issue,
+      # unrelated to the deployed build's actual health) would mark
+      # `playwright_failed=true` and revert traffic from a perfectly healthy
+      # new deployment.
+      - name: Preflight E2E base URL
+        env:
+          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+        run: node scripts/check-e2e-base-url.mjs
+
+      - name: Generate Playwright-BDD specs
+        run: npx bddgen
+
+      - name: Run Playwright against deployed URL (X-Test-Mode header)
         id: playwright
         continue-on-error: true
         env:
           E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
           E2E_TEST_MODE_TOKEN: ${{ secrets.E2E_TEST_MODE_TOKEN }}
-        run: npm run test:e2e:deployed
+        run: npx playwright test --grep-invert @local-only
 
       # Capture the Playwright step's outcome BEFORE we re-fail the job, so
       # the rollback job can distinguish "Playwright found a real regression"
