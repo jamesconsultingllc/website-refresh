@@ -107,6 +107,26 @@ jobs:
           fi
           echo "Created HubSpot contact id: $contact_id"
 
+          # Best-effort cleanup on any subsequent failure: archive the contact
+          # so the CRM doesn't accumulate canary noise on partial runs (e.g.,
+          # the verify step fails or HubSpot returns 5xx during the explicit
+          # DELETE below). The trap is disabled at the end of a successful
+          # run so we don't double-archive. `set +e` around curl protects the
+          # exit code we want to preserve. HubSpot DELETE is idempotent
+          # against an already-archived contact (returns 204), so a race
+          # between the trap and the explicit cleanup is harmless.
+          cleanup_contact() {
+            local code=$?
+            echo "Trap fired (exit=$code). Best-effort archive of contact $contact_id..." >&2
+            set +e
+            curl -fsS -X DELETE \
+              -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+              "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}" >&2 || true
+            set -e
+            exit "$code"
+          }
+          trap cleanup_contact EXIT
+
           # 2. Verify HubSpot has the contact (sanity check — defends against
           #    a future regression where the function returns ok without
           #    actually persisting upstream).
@@ -129,4 +149,6 @@ jobs:
           curl -fsS -X DELETE \
             -H "Authorization: Bearer $HUBSPOT_TOKEN" \
             "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}"
+          # Disable the cleanup trap now that the explicit archive succeeded.
+          trap - EXIT
           echo "Canary cleanup complete."

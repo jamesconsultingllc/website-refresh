@@ -633,6 +633,15 @@ jobs:
             echo "vars.E2E_BASE_URL is not set (or is whitespace-only) for this environment; cannot probe alias."
             exit 1
           fi
+          if [ -z "$DEPLOYMENT_URL" ]; then
+            # Defensive: wrangler-action is expected to emit deployment-url,
+            # but if it doesn't (action regression, output rename, network
+            # truncation), probe_sha would otherwise loop curl-ing
+            # "/build-info.json" against an empty host until timeout, hiding
+            # the real failure under a generic "did not serve SHA" message.
+            echo "deployment-url output from wrangler-action was empty after normalization; cannot probe deployment URL."
+            exit 1
+          fi
           SLEEP_SECONDS=2
           MAX_ITERATIONS=45
           probe_sha() {
