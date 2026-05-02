@@ -6,9 +6,18 @@ name: CI / Deploy
 #     build (lint·typecheck·unit·sanity)
 #       └── e2e-local (mocked /api/lead)
 #             └── pr-preview (gated CF Pages preview, sticky comment with URL)
+#                 — runs for `feature/*` and `hotfix/*` heads only.
+#                 `release/*` is intentionally skipped because the `push`
+#                 trigger on the same SHA already produces a staging
+#                 deployment at the `release-<name>.<project>.pages.dev`
+#                 alias (see Branch → Pages env mapping below).
 #
 #   On PR closed (merged or not):
-#     pr-preview-cleanup (delete every CF deployment for the head branch)
+#     pr-preview-cleanup (delete every CF deployment for the head branch;
+#                         only for `feature/*` and `hotfix/*` heads —
+#                         `release/*` is excluded so closing a release PR
+#                         does NOT delete the staging deployment that
+#                         production promotes from)
 #
 #   On push (main / develop / release/**):
 #     build → e2e-local → resolve-env → deploy → e2e-deployed → rollback?
@@ -204,12 +213,14 @@ jobs:
     #
     # `release/*` is deliberately EXCLUDED. Pushes to release branches go
     # through the deploy → e2e-deployed → rollback chain on the `push`
-    # trigger, which produces a real staging deployment at the canonical
-    # staging URL. A separate per-PR preview would be redundant — reviewers
-    # validate against staging, which is the exact build that promotes to
-    # production. `hotfix/*` is KEPT in the allowlist because there is no
-    # `push` trigger for `hotfix/**` (see `on.push.branches`), so the PR
-    # preview is the only pre-merge deploy reviewers can use to validate.
+    # trigger, which produces a real staging deployment at the
+    # `release-<name>.<project>.pages.dev` alias (see the Branch → Pages
+    # env mapping in the file header). A separate per-PR preview would be
+    # redundant — reviewers validate against that alias, which is the exact
+    # build that promotes to production. `hotfix/*` is KEPT in the
+    # allowlist because there is no `push` trigger for `hotfix/**` (see
+    # `on.push.branches`), so the PR preview is the only pre-merge deploy
+    # reviewers can use to validate.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action != 'closed'

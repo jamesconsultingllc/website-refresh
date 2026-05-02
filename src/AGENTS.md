@@ -290,9 +290,10 @@ Never commit directly to `main` or `develop`. Never start a feature off `main`.
 
 #### Per-PR preview lifecycle (`.github/workflows/pages-preview.yml`)
 
-- PRs from `feature/*`, `hotfix/*`, or `release/*` heads (same-repo only — fork PRs are skipped because they can't access `CLOUDFLARE_API_TOKEN`) get an automatic preview deploy on `opened`/`synchronize`/`reopened`. The workflow comments (and updates) a sticky URL on the PR.
+- PRs from `feature/*` or `hotfix/*` heads (same-repo only — fork PRs are skipped because they can't access `CLOUDFLARE_API_TOKEN`) get an automatic preview deploy on `opened`/`synchronize`/`reopened`. The workflow comments (and updates) a sticky URL on the PR. `release/*` PRs are intentionally **excluded** from per-PR preview because the `push` trigger on the same SHA already deploys to the `release-<name>.<project>.pages.dev` staging alias — reviewers validate against that.
 - The build runs with `VITE_SITE_URL=https://<sanitized-branch>.<project>.pages.dev` and `VITE_ROBOTS=noindex, nofollow` so the preview never gets indexed.
-- On `pull_request: closed` (merged or not), a cleanup job pages through the CF API (`/accounts/:id/pages/projects/:project/deployments?env=preview`) and deletes every deployment whose `deployment_trigger.metadata.branch` equals the PR head ref. CF removes the branch alias once the last deployment is gone.
+- On `pull_request: closed` (merged or not) for `feature/*` or `hotfix/*` heads, a cleanup job pages through the CF API (`/accounts/:id/pages/projects/:project/deployments?env=preview`) and deletes every deployment whose `deployment_trigger.metadata.branch` equals the PR head ref. CF removes the branch alias once the last deployment is gone.
+- `release/*` PRs are also **excluded from cleanup**. Push deploys to `release/**` use `--branch=${{ github.ref_name }}`, so the staging deployment lives in the same CF preview env with `metadata.branch == release/<name>`. If cleanup ran on the release PR's close event, it would delete that staging deployment — the exact artifact production promotes from. Stale release-branch deployments are instead garbage-collected when the release branch itself is deleted post-merge.
 - The cleanup comment marker is `<!-- pages-preview-comment -->` — keep that string stable so updates target the right comment.
 - Concurrency: preview deploys cancel superseded runs on the same PR (`pages-preview-<pr#>`); cleanup never cancels (`pages-preview-cleanup-<pr#>`, `cancel-in-progress: false`).
 
