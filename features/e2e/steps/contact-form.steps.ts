@@ -3,7 +3,7 @@
  *
  * Two execution modes:
  *   - Local (default): boots Vite preview, mocks /api/lead via page.route().
- *   - Deployed (E2E_USE_DEPLOYED=1): targets the live deployed site, sends
+ *   - Deployed (E2E_BASE_URL set): targets the live deployed site, sends
  *     the X-Test-Mode header (configured globally in playwright.config.ts) so
  *     the real Cloudflare Pages Function returns a synthetic success without
  *     polluting HubSpot. Scenarios that simulate network/5xx failures are
@@ -20,7 +20,9 @@ import { test } from "./fixtures";
 
 const { Given, When, Then, Before } = createBdd(test);
 
-const useDeployed = process.env.E2E_USE_DEPLOYED === "1";
+// Single source of truth (matches playwright.config.ts): deployed mode is
+// active iff E2E_BASE_URL is set. Keeping both flags would risk drift.
+const useDeployed = !!process.env.E2E_BASE_URL?.trim();
 
 Before(async ({ page }) => {
   // Default: don't intercept anything. Each scenario opts in via a Given step.

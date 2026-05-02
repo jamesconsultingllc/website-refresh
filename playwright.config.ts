@@ -8,17 +8,32 @@ const testDir = defineBddConfig({
 
 const PORT = 4173;
 
-// When E2E_BASE_URL is set (CI deployed-URL run), tests target the live site
-// and the local Vite preview is skipped. Otherwise we boot a local preview.
+// Single source of truth for "are we testing the deployed site?" — both the
+// Playwright config and the step definitions key off E2E_BASE_URL alone, so
+// they can't drift. Setting only E2E_BASE_URL flips the entire suite into
+// deployed mode (no local webServer, route handlers fall through to the
+// network, baseURL points at the live site).
 const DEPLOYED_BASE_URL = process.env.E2E_BASE_URL?.trim();
 const useDeployed = !!DEPLOYED_BASE_URL;
 
 // Forward the test-mode shared secret to every browser request so the deployed
 // /api/lead function returns a synthetic success without polluting HubSpot.
-// Only set when present — Playwright rejects undefined header values.
+// Fail fast if we're targeting a live URL without a token — the alternative is
+// silently creating real HubSpot contacts on every CI run, which is exactly
+// what the test-mode header is designed to prevent.
+const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
+if (useDeployed && !TEST_MODE_TOKEN) {
+  throw new Error(
+    "E2E_BASE_URL is set (deployed mode) but E2E_TEST_MODE_TOKEN is missing. " +
+      "Refusing to run — without the token the deployed /api/lead would create " +
+      "real HubSpot contacts on every test. Set E2E_TEST_MODE_TOKEN to the value " +
+      "configured as a Cloudflare Pages secret on the target environment.",
+  );
+}
+
 const extraHTTPHeaders: Record<string, string> = {};
-if (useDeployed && process.env.E2E_TEST_MODE_TOKEN) {
-  extraHTTPHeaders["X-Test-Mode"] = process.env.E2E_TEST_MODE_TOKEN;
+if (useDeployed && TEST_MODE_TOKEN) {
+  extraHTTPHeaders["X-Test-Mode"] = TEST_MODE_TOKEN;
 }
 
 export default defineConfig({

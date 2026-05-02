@@ -317,6 +317,11 @@ jobs:
 
           while :; do
             RESP=$(curl -fsS -H "$AUTH" "${API}?env=preview&per_page=25&page=${PAGE}")
+            echo "$RESP" | jq -e '.success == true' >/dev/null || {
+              echo "::error::Cloudflare list-deployments returned success:false on page $PAGE"
+              echo "$RESP" | jq '.errors'
+              exit 1
+            }
             COUNT=$(echo "$RESP" | jq '.result | length')
             if [ "$COUNT" -eq 0 ]; then break; fi
 
@@ -325,6 +330,9 @@ jobs:
 
             for ID in $IDS; do
               echo "Deleting deployment $ID (branch=$BRANCH)"
+              # `curl -fsS` covers HTTP errors; we don't assert success==true
+              # on DELETE because CF returns 200 with an empty result on success
+              # and we don't want a single 404 (already-deleted) to fail cleanup.
               if curl -fsS -X DELETE -H "$AUTH" "${API}/${ID}?force=true" >/dev/null; then
                 TOTAL=$((TOTAL + 1))
               else
@@ -427,16 +435,35 @@ jobs:
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
           BRANCH: ${{ github.ref_name }}
+        # Cloudflare's deployments endpoint caps per_page at 25, so we paginate
+        # until we find the most recent successful deploy for this branch or
+        # exhaust MAX_PAGES (covers ~125 cross-branch deployments — well past
+        # what any real cadence produces between two pushes to the same env).
+        # We also assert success==true on every response, because Cloudflare
+        # can return HTTP 200 with { success: false } for partial failures.
         run: |
           set -euo pipefail
-          resp=$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments?per_page=25")
-          id=$(echo "$resp" | jq -r --arg b "$BRANCH" '
-            [.result[]
-              | select(.deployment_trigger.metadata.branch == $b)
-              | select(.latest_stage.name == "deploy" and .latest_stage.status == "success")
-            ] | (.[0].id // "")
-          ')
+          MAX_PAGES=5
+          id=""
+          for page in $(seq 1 "$MAX_PAGES"); do
+            resp=$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments?per_page=25&page=$page")
+            echo "$resp" | jq -e '.success == true' >/dev/null || {
+              echo "::error::Cloudflare API returned success:false on page $page"
+              echo "$resp" | jq '.errors'
+              exit 1
+            }
+            id=$(echo "$resp" | jq -r --arg b "$BRANCH" '
+              [.result[]
+                | select(.deployment_trigger.metadata.branch == $b)
+                | select(.latest_stage.name == "deploy" and .latest_stage.status == "success")
+              ] | (.[0].id // "")
+            ')
+            if [ -n "$id" ]; then break; fi
+            # If the page was short, no point paging further.
+            count=$(echo "$resp" | jq '.result | length')
+            if [ "$count" -lt 25 ]; then break; fi
+          done
           echo "Previous live deployment id for branch '$BRANCH': '${id:-<none>}'"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
@@ -542,11 +569,18 @@ jobs:
           PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
           PREV_ID: ${{ needs.deploy.outputs.previous_deployment_id }}
           NEW_ID: ${{ needs.deploy.outputs.new_deployment_id }}
+        # Cloudflare can return HTTP 200 with { "success": false } for partial
+        # failures, so we assert success==true via `jq -e` and exit non-zero on
+        # failure — otherwise broken rollbacks look green in CI.
         run: |
           set -euo pipefail
           echo "E2E failed against new deployment $NEW_ID — rolling back to $PREV_ID"
-          curl -fsS -X POST \
+          resp=$(curl -fsS -X POST \
             -H "Authorization: Bearer $CF_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments/$PREV_ID/rollback" \
-            | jq '.success, .errors'
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/pages/projects/$PROJECT/deployments/$PREV_ID/rollback")
+          echo "$resp" | jq '{success, errors}'
+          echo "$resp" | jq -e '.success == true' >/dev/null || {
+            echo "::error::Rollback API call returned success:false"
+            exit 1
+          }
           echo "Rollback complete. Live alias now points at $PREV_ID."
