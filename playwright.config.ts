@@ -39,7 +39,17 @@ export default defineConfig({
   reporter: process.env.CI ? [["github"], ["list"]] : "list",
   use: {
     baseURL: useDeployed ? DEPLOYED_BASE_URL : `http://localhost:${PORT}`,
-    trace: "on-first-retry",
+    // Playwright traces, videos, and screenshots can capture network request
+    // headers verbatim — including the X-Test-Mode shared secret that step
+    // definitions inject into /api/lead requests. CI uploads
+    // `playwright-report/` (and the trace inside it) as an artifact on
+    // failure, which would expose that token to anyone with read access to
+    // workflow artifacts. So in deployed mode we disable all three. Local
+    // mode never sees the real token (mocks only), so traces stay on for
+    // debugability.
+    trace: useDeployed ? "off" : "on-first-retry",
+    video: useDeployed ? "off" : "off",
+    screenshot: useDeployed ? "off" : "only-on-failure",
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },

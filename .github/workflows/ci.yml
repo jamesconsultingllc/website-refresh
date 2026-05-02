@@ -647,6 +647,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report-deployed
+          # In deployed mode trace/video/screenshot are disabled in
+          # playwright.config.ts so the X-Test-Mode shared secret can't leak
+          # via captured request headers. The remaining HTML report contains
+          # only test names/titles/timings/error messages — safe to upload.
           path: playwright-report/
           retention-days: 7
 
