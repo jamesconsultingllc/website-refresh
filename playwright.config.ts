@@ -21,8 +21,10 @@ const useDeployed = !!DEPLOYED_BASE_URL;
 // via `use.extraHTTPHeaders` because that leaks the token to every request the
 // browser makes, including third-party origins (Google Fonts, HubSpot embed,
 // etc. loaded from index.html). Instead the token is exposed here and step
-// definitions inject it via `route.continue({ headers })` only on /api/lead
-// requests. Step definitions read it from process.env directly.
+// definitions inject it via `route.fetch({ headers })` + `route.fulfill({ response })`
+// on /api/lead requests only — that pattern lets us also observe the response
+// body and assert `testMode: true`. Step definitions read this token from
+// process.env directly.
 const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
 if (useDeployed && !TEST_MODE_TOKEN) {
   throw new Error(

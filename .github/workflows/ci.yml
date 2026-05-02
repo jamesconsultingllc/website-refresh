@@ -228,12 +228,15 @@ jobs:
           VITE_ROBOTS: noindex, nofollow
         run: npm run build
 
-      # Stamp preview build with current SHA. Not used by current PR pipeline
-      # (preview doesn't run deployed E2E), but kept consistent with the prod
-      # deploy so future preview-E2E or manual checks can fingerprint the
-      # served build.
+      # Stamp preview build with current SHA. On `pull_request` events,
+      # github.sha is the synthetic merge-commit SHA (HEAD of refs/pull/N/merge),
+      # NOT the PR head commit that we actually checked out and built. Use the
+      # head SHA so /build-info.json on the preview matches what was actually
+      # deployed. Not used by current PR pipeline (preview doesn't run deployed
+      # E2E), but kept consistent with the prod deploy so future preview-E2E
+      # or manual checks can fingerprint the served build.
       - name: Stamp preview build with commit SHA
-        run: printf '{"sha":"%s"}\n' "${{ github.sha }}" > dist/build-info.json
+        run: printf '{"sha":"%s"}\n' "${{ github.event.pull_request.head.sha }}" > dist/build-info.json
 
       - name: Deploy to Cloudflare Pages
         id: deploy
