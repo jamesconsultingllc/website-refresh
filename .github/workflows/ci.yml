@@ -528,15 +528,17 @@ jobs:
           DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
         run: |
           set -euo pipefail
-          for i in $(seq 1 30); do
+          SLEEP_SECONDS=2
+          MAX_ITERATIONS=30
+          for i in $(seq 1 $MAX_ITERATIONS); do
             code=$(curl -s -o /dev/null -w "%{http_code}" "$DEPLOYMENT_URL" || true)
             if [ "$code" = "200" ]; then
-              echo "Deployment is live (after ${i}s)."
+              echo "Deployment is live (after $((i * SLEEP_SECONDS))s, ${i} attempt(s))."
               exit 0
             fi
-            sleep 2
+            sleep $SLEEP_SECONDS
           done
-          echo "Deployment did not respond with 200 in time."
+          echo "Deployment did not respond with 200 within $((MAX_ITERATIONS * SLEEP_SECONDS))s."
           exit 1
 
       - name: Run E2E against deployed URL (X-Test-Mode header)

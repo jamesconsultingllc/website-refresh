@@ -92,3 +92,10 @@ Feature: Lead capture API
       When a visitor submits an invalid lead with the matching X-Test-Mode header
       Then the response status is 400
       And no outbound HubSpot call is made
+
+    Scenario: Test-mode does NOT bypass missing HubSpot token (fail closed)
+      Given the server is configured with an E2E test-mode token but no HubSpot token
+      When a visitor submits a valid lead with the matching X-Test-Mode header
+      Then the response status is 500
+      And the JSON body reports the error as "server_misconfigured"
+      And no outbound HubSpot call is made

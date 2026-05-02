@@ -291,6 +291,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(400, { error: "validation_failed", fieldErrors });
   }
 
+  // Fail closed if the HubSpot token isn't configured, BEFORE the test-mode
+  // short-circuit. Otherwise a deployed env with a missing token would return
+  // 200 to the test suite and ship green, while real submissions 500. Putting
+  // the misconfiguration guard above test-mode forces the deployed E2E to
+  // actually exercise a fully-configured Pages function.
+  if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {
+    return json(500, { error: "server_misconfigured" });
+  }
+
   // E2E test-mode short-circuit. If the request carries a matching X-Test-Mode
   // header, return a synthetic success without touching HubSpot. This lets the
   // deployed-URL E2E suite assert the full request/response contract without
@@ -302,10 +311,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (incoming && incoming === testModeToken) {
       return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
     }
-  }
-
-  if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {
-    return json(500, { error: "server_misconfigured" });
   }
 
   // After validation passes, all required fields are guaranteed strings.

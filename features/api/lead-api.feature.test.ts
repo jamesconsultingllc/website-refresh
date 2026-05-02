@@ -413,5 +413,35 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
       },
     );
+
+    RuleScenario(
+      "Test-mode does NOT bypass missing HubSpot token (fail closed)",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token but no HubSpot token", () => {
+          // Test-mode short-circuit must run AFTER the misconfiguration guard,
+          // so a missing HubSpot token still produces 500 even when a valid
+          // X-Test-Mode header is present. Otherwise CI could go green against
+          // a deployed env where real submissions would 500.
+          env = { E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with the matching X-Test-Mode header", async () => {
+          res = await handler({ request: mkReqWithHeader(VALID, TEST_TOKEN), env });
+          body = (await res.json()) as typeof body;
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports the error as {string}", (_ctx, expected: string) => {
+          expect(body.error).toBe(expected);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
   });
 });
