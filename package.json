@@ -15,7 +15,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p functions/tsconfig.json --noEmit",
     "test:e2e": "bddgen && playwright test",
-    "test:e2e:deployed": "node -e \"if(!process.env.E2E_BASE_URL){console.error('E2E_BASE_URL is required for test:e2e:deployed'); process.exit(1)}\" && bddgen && playwright test --grep-invert @local-only",
+    "test:e2e:deployed": "node -e \"const v=process.env.E2E_BASE_URL; const n=v && v.trim().replace(/\\\\/+$/,''); if(!n){console.error('E2E_BASE_URL is required for test:e2e:deployed (must be non-empty after trim/strip-trailing-slash; matches playwright.config.ts normalizeBaseUrl)'); process.exit(1)}\" && bddgen && playwright test --grep-invert @local-only",
     "test:e2e:ui": "bddgen && playwright test --ui",
     "pages:deploy": "wrangler pages deploy dist --project-name=jc-website",
     "pages:secret:preview": "wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=preview",
