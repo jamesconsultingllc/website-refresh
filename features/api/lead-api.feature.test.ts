@@ -332,67 +332,53 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
     );
 
     RuleScenario(
-      "A request with a wrong X-Test-Mode token still goes to HubSpot",
-      ({ Given, And, When, Then }) => {
+      "A request with a wrong X-Test-Mode token is rejected",
+      ({ Given, When, Then, And }) => {
         let res: Response;
-        let body: { ok: boolean; testMode?: boolean };
+        let body: { error?: string };
         let env: Env;
 
         Given("the server is configured with an E2E test-mode token", () => {
           env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
         });
-        And('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
         When("a visitor submits a valid lead with a non-matching X-Test-Mode header", async () => {
-          // Strip company so the test stays focused on header behavior:
-          // VALID.company would trigger linkContactToCompany() and require
-          // additional HubSpot mock responses (search/create/associate).
-          res = await handler({ request: mkReqWithHeader({ ...VALID, company: undefined }, "wrong-token"), env });
-          body = (await res.json()) as typeof body;
+          res = await handler({ request: mkReqWithHeader(VALID, "wrong-token"), env });
+          body = (await res.json()) as { error?: string };
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And("the JSON body has no testMode flag", () => {
-          expect(body.testMode).toBeUndefined();
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
         });
-        And("the request was forwarded to HubSpot", () => {
-          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
-          expect(urls.some((u: string) => u.includes("/crm/v3/objects/contacts"))).toBe(true);
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
         });
       },
     );
 
     RuleScenario(
-      "When no E2E test-mode token is configured the header is ignored",
-      ({ Given, And, When, Then }) => {
+      "When no E2E test-mode token is configured any X-Test-Mode header is rejected",
+      ({ Given, When, Then, And }) => {
         let res: Response;
-        let body: { ok: boolean; testMode?: boolean };
+        let body: { error?: string };
         let env: Env;
 
         Given("the server has no E2E test-mode token configured", () => {
           env = { HUBSPOT_PRIVATE_APP_TOKEN: "t" };
         });
-        And('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
         When("a visitor submits a valid lead with any X-Test-Mode header", async () => {
-          // Strip company so the test stays focused on header behavior:
-          // VALID.company would trigger linkContactToCompany() and require
-          // additional HubSpot mock responses (search/create/associate).
-          res = await handler({ request: mkReqWithHeader({ ...VALID, company: undefined }, "anything"), env });
-          body = (await res.json()) as typeof body;
+          res = await handler({ request: mkReqWithHeader(VALID, "anything"), env });
+          body = (await res.json()) as { error?: string };
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And("the JSON body has no testMode flag", () => {
-          expect(body.testMode).toBeUndefined();
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
         });
-        And("the request was forwarded to HubSpot", () => {
-          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
-          expect(urls.some((u: string) => u.includes("/crm/v3/objects/contacts"))).toBe(true);
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
         });
       },
     );

@@ -71,21 +71,19 @@ Feature: Lead capture API
       And the JSON body reports testMode as true
       And no outbound HubSpot call is made
 
-    Scenario: A request with a wrong X-Test-Mode token still goes to HubSpot
+    Scenario: A request with a wrong X-Test-Mode token is rejected
       Given the server is configured with an E2E test-mode token
-      And HubSpot is configured and will accept the contact with id "111"
       When a visitor submits a valid lead with a non-matching X-Test-Mode header
-      Then the response status is 200
-      And the JSON body has no testMode flag
-      And the request was forwarded to HubSpot
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
 
-    Scenario: When no E2E test-mode token is configured the header is ignored
+    Scenario: When no E2E test-mode token is configured any X-Test-Mode header is rejected
       Given the server has no E2E test-mode token configured
-      And HubSpot is configured and will accept the contact with id "111"
       When a visitor submits a valid lead with any X-Test-Mode header
-      Then the response status is 200
-      And the JSON body has no testMode flag
-      And the request was forwarded to HubSpot
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
 
     Scenario: Test-mode submissions still enforce input validation
       Given the server is configured with an E2E test-mode token

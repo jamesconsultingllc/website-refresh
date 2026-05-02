@@ -302,24 +302,26 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(500, { error: "server_misconfigured" });
   }
 
-  // E2E test-mode short-circuit. If the request carries a matching X-Test-Mode
-  // header, return a synthetic success without touching HubSpot. This lets the
-  // deployed-URL E2E suite assert the full request/response contract without
-  // polluting the CRM. The server-side env var must be a non-empty string —
-  // a missing/empty token disables this path entirely (no equality with "").
-  // Both sides are .trim()'d defensively: secrets stores (Cloudflare Pages,
-  // GitHub Actions) occasionally store values with trailing newlines/spaces,
-  // and a strict equality check would silently fail closed and route real
-  // submissions through to HubSpot.
+  // E2E test-mode short-circuit. If the request carries an X-Test-Mode header,
+  // we treat that as an opt-in declaration of test-mode intent and require a
+  // match against the server-side token:
+  //   - header absent       → normal flow (real HubSpot path)
+  //   - header + match      → synthetic 200, no HubSpot side effects
+  //   - header + mismatch   → 403 (fail closed; do NOT fall through to HubSpot)
+  //   - header + no token   → 403 (server-side misconfig; fail closed)
+  // Failing closed on mismatch is critical: secret drift between GH Actions
+  // and Cloudflare Pages would otherwise let an intended-test-mode submission
+  // create a real contact in HubSpot. Both sides are .trim()'d defensively
+  // because secret stores can include trailing whitespace/newlines.
   const testModeTokenRaw = env.E2E_TEST_MODE_TOKEN;
-  if (typeof testModeTokenRaw === "string") {
-    const testModeToken = testModeTokenRaw.trim();
-    if (testModeToken.length > 0) {
-      const incoming = request.headers.get("x-test-mode")?.trim();
-      if (incoming && incoming === testModeToken) {
-        return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
-      }
+  const incomingHeader = request.headers.get("x-test-mode")?.trim();
+  if (incomingHeader && incomingHeader.length > 0) {
+    const configured = typeof testModeTokenRaw === "string" ? testModeTokenRaw.trim() : "";
+    if (configured.length === 0 || incomingHeader !== configured) {
+      // Generic message — don't leak whether the token is configured.
+      return json(403, { error: "test_mode_rejected" });
     }
+    return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
   }
 
   // After validation passes, all required fields are guaranteed strings.
