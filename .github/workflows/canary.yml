@@ -44,6 +44,11 @@ jobs:
           HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
           DOMAIN: ${{ vars.CANARY_EMAIL_DOMAIN || 'canary.jamesconsulting.test' }}
           RUN_ID: ${{ github.run_id }}
+          # github.run_id is stable across re-runs of the same workflow run,
+          # so a re-run would reuse the same canary email — HubSpot's
+          # duplicate handling could then fail the verification/cleanup. Mix
+          # in run_attempt to guarantee uniqueness across re-runs.
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
@@ -59,7 +64,7 @@ jobs:
           # ("$BASE_URL/api/lead" -> "//api/lead").
           BASE_URL="${BASE_URL%/}"
 
-          email="canary+${RUN_ID}@${DOMAIN}"
+          email="canary+${RUN_ID}-${RUN_ATTEMPT}@${DOMAIN}"
           echo "Canary email: $email"
 
           # 1. Submit the lead through the public endpoint (no test-mode header).

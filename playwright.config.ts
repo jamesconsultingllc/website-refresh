@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { defineBddConfig } from "playwright-bdd";
+import { DEPLOYED_BASE_URL, TEST_MODE_TOKEN, useDeployed } from "./features/e2e/env";
 
 const testDir = defineBddConfig({
   features: "features/e2e/**/*.feature",
@@ -9,16 +10,8 @@ const testDir = defineBddConfig({
 const PORT = 4173;
 
 // Single source of truth for "are we testing the deployed site?" — both the
-// Playwright config and the step definitions key off E2E_BASE_URL alone, so
-// they can't drift. Setting only E2E_BASE_URL flips the entire suite into
-// deployed mode (no local webServer, route handlers fall through to the
-// network, baseURL points at the live site).
-//
-// Strip a trailing slash so concatenations like `${baseURL}/api/lead` don't
-// yield `https://host//api/lead` (some CDNs/proxies treat that as a different
-// path or reject it).
-const DEPLOYED_BASE_URL = process.env.E2E_BASE_URL?.trim().replace(/\/+$/, "");
-const useDeployed = !!DEPLOYED_BASE_URL;
+// Playwright config and the step definitions import the same normalized
+// values from features/e2e/env.ts so they can't drift.
 
 // Forward the test-mode shared secret to the deployed /api/lead function so it
 // short-circuits without writing to HubSpot. We DO NOT set this header globally
@@ -28,8 +21,7 @@ const useDeployed = !!DEPLOYED_BASE_URL;
 // definitions inject it via `route.fetch({ headers })` + `route.fulfill({ response })`
 // on /api/lead requests only — that pattern lets us also observe the response
 // body and assert `testMode: true`. Step definitions read this token from
-// process.env directly.
-const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
+// the same shared env module.
 if (useDeployed && !TEST_MODE_TOKEN) {
   throw new Error(
     "E2E_BASE_URL is set (deployed mode) but E2E_TEST_MODE_TOKEN is missing. " +

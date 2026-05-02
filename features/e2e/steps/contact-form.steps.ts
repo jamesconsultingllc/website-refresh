@@ -20,17 +20,11 @@ import { expect, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 import type { ApiCall } from "./fixtures";
+// Shared, normalized values — same source as playwright.config.ts so the
+// "deployed mode active?" check can never drift between them.
+import { TEST_MODE_TOKEN, useDeployed } from "../env";
 
 const { Given, When, Then, Before } = createBdd(test);
-
-// Single source of truth (matches playwright.config.ts): deployed mode is
-// active iff E2E_BASE_URL is set. Keeping both flags would risk drift.
-const useDeployed = !!process.env.E2E_BASE_URL?.trim();
-
-// Test-mode shared secret. Only used to inject `X-Test-Mode` on the /api/lead
-// request itself (NOT globally) so we don't leak the token to third-party
-// origins like Google Fonts or HubSpot embeds.
-const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
 
 Before(async ({ page }) => {
   // Default: don't intercept anything. Each scenario opts in via a Given step.
