@@ -19,18 +19,25 @@
   GitHub repo in `org/name` form. Defaults to env var REPO.
 
 .PARAMETER CfAccountId
-  Cloudflare account id. Defaults to env var CF_ACCOUNT_ID.
+  Cloudflare account id. Defaults to env var CLOUDFLARE_ACCOUNT_ID
+  (the repo's standard name, used by .github/workflows/ci.yml), then
+  CF_ACCOUNT_ID for backward compatibility.
   Run `npx wrangler whoami` to list available account ids.
 
 .PARAMETER CfProject
-  Cloudflare Pages project name. Defaults to env var CF_PROJECT.
+  Cloudflare Pages project name. Defaults to env var PAGES_PROJECT_NAME
+  (the repo's standard name, used by .github/workflows/ci.yml), then
+  CF_PROJECT for backward compatibility.
 
 .PARAMETER Environments
   GitHub environments to set the secret on. Default: dev, staging, prod.
 
 .PARAMETER ExistingToken
-  Reuse an existing token instead of generating a fresh one. Defaults to
-  env var E2E_TEST_MODE_TOKEN if set.
+  Reuse an existing token instead of generating a fresh one. Has NO env-var
+  default — the script's primary purpose is rotation, and silently re-using
+  whatever value is exported in `$env:E2E_TEST_MODE_TOKEN` (commonly set so
+  `npm run test:e2e:deployed` can run) would turn rotation into a no-op
+  while still reporting success.
 
 .PARAMETER SkipPreview
   Skip setting the secret on the Cloudflare Pages 'preview' environment.
@@ -42,11 +49,11 @@
   deployed E2E runs until the preview secret catches up.
 
 .EXAMPLE
-  ./setup-e2e-test-mode-token.ps1 -Repo org/repo -CfAccountId abc123 -CfProject my-site
+  ./scripts/setup-e2e-test-mode-token.ps1 -Repo org/repo -CfAccountId abc123 -CfProject my-site
 
 .EXAMPLE
-  $env:REPO='org/repo'; $env:CF_ACCOUNT_ID='abc123'; $env:CF_PROJECT='my-site'
-  ./setup-e2e-test-mode-token.ps1 -Environments dev
+  $env:REPO='org/repo'; $env:CLOUDFLARE_ACCOUNT_ID='abc123'; $env:PAGES_PROJECT_NAME='my-site'
+  ./scripts/setup-e2e-test-mode-token.ps1 -Environments dev
 
 .NOTES
   Requires: gh CLI (authed), npx wrangler (authed against the CF account).
@@ -56,10 +63,13 @@
 [CmdletBinding()]
 param(
     [string]$Repo = $env:REPO,
-    [string]$CfAccountId = $env:CF_ACCOUNT_ID,
-    [string]$CfProject = $env:CF_PROJECT,
+    # Prefer the repo's standard env-var names; fall back to the older ones.
+    [string]$CfAccountId = $(if ($env:CLOUDFLARE_ACCOUNT_ID) { $env:CLOUDFLARE_ACCOUNT_ID } else { $env:CF_ACCOUNT_ID }),
+    [string]$CfProject = $(if ($env:PAGES_PROJECT_NAME) { $env:PAGES_PROJECT_NAME } else { $env:CF_PROJECT }),
     [string[]]$Environments = @('dev', 'staging', 'prod'),
-    [string]$ExistingToken = $env:E2E_TEST_MODE_TOKEN,
+    # NO env-var default — see .PARAMETER docs above. Rotation must default to
+    # generating a fresh token, never silently reusing the caller's exported one.
+    [string]$ExistingToken,
     [switch]$SkipPreview
 )
 
@@ -107,10 +117,25 @@ try {
     # secret rotation is reproducible: a breaking change in a future
     # `wrangler@latest` (CLI rename, auth flow change, output format) won't
     # silently break the script even when nothing in this repo has changed.
+    # Read the version from package.json (rather than hard-coding) so a
+    # `wrangler` bump in package.json is the single source of truth.
     # Override with `$env:WRANGLER_VERSION` if you need to test a newer CLI.
-    $WranglerVersion = if ($env:WRANGLER_VERSION) { $env:WRANGLER_VERSION } else { '4.86.0' }
+    if ($env:WRANGLER_VERSION) {
+        $WranglerVersion = $env:WRANGLER_VERSION
+    } else {
+        $pkgPath = Join-Path $PSScriptRoot '..' 'package.json'
+        $pkg = Get-Content -Raw -Path $pkgPath | ConvertFrom-Json
+        $rawWrangler = $pkg.devDependencies.wrangler
+        if ([string]::IsNullOrWhiteSpace($rawWrangler)) {
+            throw "Could not read devDependencies.wrangler from $pkgPath"
+        }
+        # Strip semver range prefixes (^, ~, >=, etc.) — wrangler@^4.86.0 -> 4.86.0
+        $WranglerVersion = ($rawWrangler -replace '^[\^~><=\s]+', '').Trim()
+    }
     $env:CLOUDFLARE_ACCOUNT_ID = $CfAccountId
-    $Token | npx --yes wrangler@$WranglerVersion pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject
+    # Pass --env=production explicitly so the production write doesn't depend
+    # on Wrangler's implicit default (mirrors the explicit --env=preview below).
+    $Token | npx --yes wrangler@$WranglerVersion pages secret put E2E_TEST_MODE_TOKEN --project-name=$CfProject --env=production
     if ($LASTEXITCODE -ne 0) {
         throw "wrangler pages secret put (production) failed (exit $LASTEXITCODE)"
     }

@@ -8,7 +8,8 @@ name = "jc-website"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "./dist"
 
-# Per-env secrets (HUBSPOT_PRIVATE_APP_TOKEN) are NOT defined here. They must be
-# pushed once per Pages environment via:
-#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
-# and select Production / Preview when prompted.
+# Per-env secrets (HUBSPOT_PRIVATE_APP_TOKEN) are NOT defined here. They must
+# be pushed to BOTH Pages environments — pass --env explicitly rather than
+# relying on Wrangler's implicit default, which can drift between CLI versions:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=production
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=preview

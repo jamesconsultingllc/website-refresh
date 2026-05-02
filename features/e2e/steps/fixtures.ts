@@ -35,10 +35,15 @@ export type ApiCall = {
   //   ok` step). The route handler itself only injects the X-Test-Mode
   //   header via `route.continue` and returns immediately, leaving the
   //   request/response flow entirely browser-side. Assertions that depend
-  //   on these fields must use `expect.poll` (or `page.waitForResponse`)
-  //   to wait for the listener to populate them — reading once and racing
-  //   the listener will intermittently observe `undefined` and fail with
-  //   no useful diagnostic.
+  //   on these fields MUST poll until the listener fires (`expect.poll`
+  //   on the recorded `responseStatus`/`responseBody`). Note that
+  //   `page.waitForResponse` is NOT a substitute: it resolves on the
+  //   network response event, but the listener that copies status/body
+  //   onto the matching `ApiCall` runs in a separate microtask AFTER
+  //   `response.json()` resolves, so reading the call immediately after
+  //   `waitForResponse` resolves will still race against the populator.
+  //   Polling on the field itself is the only synchronization that
+  //   actually waits for the data the assertion reads.
   responseStatus?: number;
   responseBody?: unknown;
 };

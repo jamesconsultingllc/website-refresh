@@ -35,9 +35,16 @@ name: CI / Deploy
 #   E2E_BASE_URL             — URL the deployed-E2E job hits (usually same as VITE_SITE_URL)
 #
 # Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN, E2E_TEST_MODE_TOKEN) are NOT managed
-# here — push manually:
-#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
-#   wrangler pages secret put E2E_TEST_MODE_TOKEN       --project-name=jc-website
+# here — push manually to BOTH Pages environments (preview is used by branch
+# deploys like `develop` and `release/*`; production is used by `main`).
+# Pass --env explicitly rather than relying on Wrangler's implicit default,
+# which can drift between CLI versions:
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=production
+#   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=preview
+#   wrangler pages secret put E2E_TEST_MODE_TOKEN       --project-name=jc-website --env=production
+#   wrangler pages secret put E2E_TEST_MODE_TOKEN       --project-name=jc-website --env=preview
+# (Or run `scripts/setup-e2e-test-mode-token.ps1` to rotate E2E_TEST_MODE_TOKEN
+# across both Pages envs and all GitHub environment secrets in one go.)
 
 on:
   push:

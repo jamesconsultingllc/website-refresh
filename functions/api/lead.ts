@@ -10,8 +10,11 @@
  *   - crm.objects.companies.read   (search company by email domain)
  *   - crm.objects.companies.write  (create + associate company)
  *
- * Per-environment secret:
- *   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
+ * Per-environment secret (push to BOTH Pages environments — Wrangler does
+ * NOT default to writing both, and an implicit-default invocation can drift
+ * between CLI versions):
+ *   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=production
+ *   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=preview
  */
 
 interface Env {

@@ -16,7 +16,7 @@
  * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
  * never share or race on the call log.
  */
-import { expect, type Response, type Route } from "@playwright/test";
+import { expect, type Request, type Response, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 import type { ApiCall } from "./fixtures";
@@ -37,6 +37,17 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
+  // Pair recorded requests with their responses by Playwright Request
+  // object identity. URL/method-based matching (or "first unresolved")
+  // mis-pairs when overlapping submissions to the same URL are in flight,
+  // because responses don't necessarily arrive in request order. The
+  // Request object that `route.request()` exposes is the SAME instance
+  // that `response.request()` returns later, so a WeakMap keyed by the
+  // Request gives us an unambiguous, GC-friendly mapping. The map is
+  // scoped to this step closure -> per scenario, never shared across
+  // tests.
+  const callByRequest = new WeakMap<Request, ApiCall>();
+
   // Always record the outbound request so contract assertions still work.
   //
   // Deployed mode (E2E_BASE_URL set):
@@ -69,6 +80,7 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       contentType: await req.headerValue("content-type"),
     };
     apiCalls.push(call);
+    callByRequest.set(req, call);
     if (useDeployed) {
       const headers = { ...req.headers() };
       if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
@@ -89,13 +101,21 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
   });
 
   if (useDeployed) {
-    // Pair the recorded request with its response. Match on url+method+the
-    // first apiCall whose responseStatus is still unset, so retries / repeat
-    // submissions get matched in order rather than all overwriting the same
-    // entry.
+    // Pair the recorded request with its response by Request-object identity
+    // (see WeakMap above). Filtering by URL/method first is just a fast path
+    // to avoid `response.json()` work for unrelated traffic; the actual pair
+    // is resolved via `callByRequest.get(req)` and so cannot mis-pair across
+    // overlapping in-flight submissions.
     page.on("response", async (response: Response) => {
       const req = response.request();
       if (req.method() !== "POST" || !response.url().endsWith("/api/lead")) {
+        return;
+      }
+      const match = callByRequest.get(req);
+      if (!match || match.responseStatus !== undefined) {
+        // Either we never recorded this request (unrelated /api/lead from
+        // some other route handler) or the response listener already fired
+        // for it (defensive against duplicate response events).
         return;
       }
       // Read the body NOW while the page (and resource cache) is still alive.
@@ -110,16 +130,8 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       } catch {
         body = undefined;
       }
-      const match = apiCalls.find(
-        (c) =>
-          c.method === "POST" &&
-          c.url === response.url() &&
-          c.responseStatus === undefined,
-      );
-      if (match) {
-        match.responseStatus = response.status();
-        match.responseBody = body;
-      }
+      match.responseStatus = response.status();
+      match.responseBody = body;
     });
   }
 });
