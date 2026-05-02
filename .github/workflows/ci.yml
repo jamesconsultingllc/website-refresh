@@ -6,9 +6,18 @@ name: CI / Deploy
 #     build (lint·typecheck·unit·sanity)
 #       └── e2e-local (mocked /api/lead)
 #             └── pr-preview (gated CF Pages preview, sticky comment with URL)
+#                 — runs for `feature/*` and `hotfix/*` heads only.
+#                 `release/*` is intentionally skipped because the `push`
+#                 trigger on the same SHA already produces a staging
+#                 deployment at the `release-<name>.<project>.pages.dev`
+#                 alias (see Branch → Pages env mapping below).
 #
 #   On PR closed (merged or not):
-#     pr-preview-cleanup (delete every CF deployment for the head branch)
+#     pr-preview-cleanup (delete every CF deployment for the head branch;
+#                         only for `feature/*` and `hotfix/*` heads —
+#                         `release/*` is excluded so closing a release PR
+#                         does NOT delete the staging deployment that
+#                         production promotes from)
 #
 #   On push (main / develop / release/**):
 #     build → e2e-local → resolve-env → deploy → e2e-deployed → rollback?
@@ -201,14 +210,24 @@ jobs:
     # Only on PR open/sync/reopen, only from same-repo branches (forks have no
     # access to CLOUDFLARE_API_TOKEN), only for sanctioned head-branch prefixes
     # so we don't preview-deploy random branches by accident.
+    #
+    # `release/*` is deliberately EXCLUDED. Pushes to release branches go
+    # through the deploy → e2e-deployed → rollback chain on the `push`
+    # trigger, which produces a real staging deployment at the
+    # `release-<name>.<project>.pages.dev` alias (see the Branch → Pages
+    # env mapping in the file header). A separate per-PR preview would be
+    # redundant — reviewers validate against that alias, which is the exact
+    # build that promotes to production. `hotfix/*` is KEPT in the
+    # allowlist because there is no `push` trigger for `hotfix/**` (see
+    # `on.push.branches`), so the PR preview is the only pre-merge deploy
+    # reviewers can use to validate.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action != 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
       && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
+        startsWith(github.event.pull_request.head.ref, 'feature/')
+        || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
     needs: [build, e2e-local]
     runs-on: ubuntu-latest
@@ -329,14 +348,24 @@ jobs:
   # ---- PR preview cleanup (on PR close, merged or not) -------------------
   pr-preview-cleanup:
     name: Cleanup PR preview
+    # `release/*` is deliberately EXCLUDED from cleanup. Pushes to release
+    # branches deploy with `--branch=${{ github.ref_name }}` into Cloudflare
+    # Pages' preview environment (CF treats every non-production branch as
+    # preview). The cleanup step below filters by
+    # `deployment_trigger.metadata.branch == <PR head ref>`, so closing a
+    # release PR with `release/*` enabled here would delete the live
+    # staging deployment for that branch — the one production was about to
+    # promote from. That deploy must stay until the next push supersedes it
+    # or the branch is deleted. `hotfix/*` keeps cleanup because its only CF
+    # deployments come from the PR preview job (no `push` trigger covers
+    # `hotfix/**`), so closing the PR cleanly should remove them.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action == 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
       && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
+        startsWith(github.event.pull_request.head.ref, 'feature/')
+        || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
