@@ -1,24 +1,25 @@
 name: CI / Deploy
 
-# Single pipeline. Order:
+# Single pipeline for all deploy paths. Order:
 #
-#   build (lint · typecheck · unit · build sanity)        — PR + push
-#     └── e2e-local (mocked /api/lead, fast PR feedback)  — PR + push
-#           └── resolve-env                               — push / dispatch only
-#                 └── deploy (capture prev id, deploy)    — push / dispatch only
-#                       └── e2e-deployed (live URL +     — push / dispatch only
-#                             X-Test-Mode header)
-#                             └── rollback (on failure)  — only if deploy ok + e2e-deployed failed
+#   On PR (open/sync/reopen):
+#     build (lint·typecheck·unit·sanity)
+#       └── e2e-local (mocked /api/lead)
+#             └── pr-preview (gated CF Pages preview, sticky comment with URL)
 #
-# Triggers:
-#   pull_request → build + e2e-local. Skips deploy/e2e-deployed/rollback.
-#   push (main/develop/release/**) → full pipeline.
-#   workflow_dispatch → full pipeline against chosen env.
+#   On PR closed (merged or not):
+#     pr-preview-cleanup (delete every CF deployment for the head branch)
 #
-# Branch → Pages env mapping (deploy):
+#   On push (main / develop / release/**):
+#     build → e2e-local → resolve-env → deploy → e2e-deployed → rollback?
+#
+# Branch → Pages env mapping (push deploy):
 #   main         → Production (env: prod)
 #   develop      → Preview alias `develop.<project>.pages.dev` (env: dev)
 #   release/**   → Preview alias `release-<name>.<project>.pages.dev` (env: staging)
+#
+# PR previews use the literal head ref as the CF `--branch`, producing a
+# `<slug>.<project>.pages.dev` alias that's stable for the life of the PR.
 #
 # Required GitHub repository secrets:
 #   CLOUDFLARE_API_TOKEN     — token with "Pages: Edit"
@@ -49,8 +50,8 @@ on:
       - "**/.env.example"
       - ".vscode/**"
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [main, develop, "release/**"]
-    paths-ignore: *docs-ignore
   workflow_dispatch:
     inputs:
       target_env:
@@ -69,10 +70,13 @@ concurrency:
 permissions:
   contents: read
   checks: write
+  pull-requests: write
 
 jobs:
   build:
     name: Lint · Typecheck · Test · Build
+    # Skip on PR-close events — those only need the cleanup job below.
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -121,6 +125,7 @@ jobs:
 
   e2e-local:
     name: E2E · Mocked (PR feedback)
+    if: github.event.action != 'closed'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -160,6 +165,204 @@ jobs:
           name: playwright-report-local
           path: playwright-report/
           retention-days: 7
+
+  # ---- PR preview deploy (gated on tests) ---------------------------------
+  pr-preview:
+    name: Deploy PR preview
+    # Only on PR open/sync/reopen, only from same-repo branches (forks have no
+    # access to CLOUDFLARE_API_TOKEN), only for sanctioned head-branch prefixes
+    # so we don't preview-deploy random branches by accident.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.action != 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (
+        startsWith(github.event.pull_request.head.ref, 'feature/') ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      )
+    needs: [build, e2e-local]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Cancel superseded previews when new commits arrive on the same PR.
+    concurrency:
+      group: pages-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # Compute the CF Pages alias for this branch. CF lowercases the branch and
+      # replaces non-[a-z0-9] runs with single dashes, then truncates to 63 chars.
+      # The result is the predictable alias URL we bake into VITE_SITE_URL so OG
+      # tags reference the correct preview origin (it stays noindexed regardless).
+      - name: Compute preview alias
+        id: alias
+        env:
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          slug=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-63)
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "url=https://${slug}.${PROJECT}.pages.dev" >> "$GITHUB_OUTPUT"
+
+      - name: Build (preview, noindex)
+        env:
+          VITE_SITE_URL: ${{ steps.alias.outputs.url }}
+          VITE_ROBOTS: noindex, nofollow
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy dist
+            --project-name=${{ vars.PAGES_PROJECT_NAME }}
+            --branch=${{ github.event.pull_request.head.ref }}
+
+      # Sticky comment: create on first run, update on every push so the PR
+      # always shows one canonical preview comment instead of a wall of them.
+      - name: Comment preview URL on PR
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.alias.outputs.url }}
+          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const previewUrl = process.env.PREVIEW_URL;
+            const deployUrl = process.env.DEPLOY_URL || previewUrl;
+            const sha = (process.env.SHA || '').slice(0, 7);
+            const marker = '<!-- pages-preview-comment -->';
+            const body = [
+              marker,
+              '🚀 **Cloudflare Pages preview deployed**',
+              '',
+              `- Branch alias: ${previewUrl}`,
+              `- Latest deploy: ${deployUrl}`,
+              `- Commit: \`${sha}\``,
+              '',
+              '_This preview is automatically removed when the PR is closed._',
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  # ---- PR preview cleanup (on PR close, merged or not) -------------------
+  pr-preview-cleanup:
+    name: Cleanup PR preview
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.action == 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (
+        startsWith(github.event.pull_request.head.ref, 'feature/') ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Do NOT cancel cleanup; if multiple closures arrive, run them serially.
+    concurrency:
+      group: pages-preview-cleanup-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # Page through preview deployments and delete every one whose trigger
+      # branch matches this PR's head ref. CF removes the branch alias once
+      # the last deployment for that branch is gone.
+      - name: Delete preview deployments for branch
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -eu
+
+          API="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects/${PROJECT}/deployments"
+          AUTH="Authorization: Bearer ${CF_API_TOKEN}"
+          TOTAL=0
+          PAGE=1
+
+          while :; do
+            RESP=$(curl -fsS -H "$AUTH" "${API}?env=preview&per_page=25&page=${PAGE}")
+            COUNT=$(echo "$RESP" | jq '.result | length')
+            if [ "$COUNT" -eq 0 ]; then break; fi
+
+            IDS=$(echo "$RESP" | jq -r --arg b "$BRANCH" \
+              '.result[] | select(.deployment_trigger.metadata.branch == $b) | .id')
+
+            for ID in $IDS; do
+              echo "Deleting deployment $ID (branch=$BRANCH)"
+              if curl -fsS -X DELETE -H "$AUTH" "${API}/${ID}?force=true" >/dev/null; then
+                TOTAL=$((TOTAL + 1))
+              else
+                echo "  ::warning::failed to delete $ID"
+              fi
+            done
+
+            if [ "$COUNT" -lt 25 ]; then break; fi
+            PAGE=$((PAGE + 1))
+          done
+
+          echo "Deleted $TOTAL deployment(s) for branch '$BRANCH'."
+
+      - name: Mark preview comment as torn down
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- pages-preview-comment -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (!existing) return;
+            const body = [
+              marker,
+              '🧹 **Cloudflare Pages preview removed**',
+              '',
+              '_This PR is closed; all preview deployments for the head branch have been deleted._',
+            ].join('\n');
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body,
+            });
 
   resolve-env:
     name: Resolve target env
