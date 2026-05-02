@@ -70,7 +70,10 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
           queue({ status: 201, _json: { id } });
         });
         When("a visitor submits a valid lead", async () => {
-          res = await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+          // Strip company so the test stays focused on security-header
+          // behavior: VALID.company would trigger linkContactToCompany() and
+          // require additional HubSpot mock responses (search/create/associate).
+          res = await handler({ request: mkReq({ ...VALID, company: undefined }), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
@@ -342,7 +345,10 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
           queue({ status: 201, _json: { id } });
         });
         When("a visitor submits a valid lead with a non-matching X-Test-Mode header", async () => {
-          res = await handler({ request: mkReqWithHeader(VALID, "wrong-token"), env });
+          // Strip company so the test stays focused on header behavior:
+          // VALID.company would trigger linkContactToCompany() and require
+          // additional HubSpot mock responses (search/create/associate).
+          res = await handler({ request: mkReqWithHeader({ ...VALID, company: undefined }, "wrong-token"), env });
           body = (await res.json()) as typeof body;
         });
         Then("the response status is {int}", (_ctx, status: number) => {
@@ -372,7 +378,10 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
           queue({ status: 201, _json: { id } });
         });
         When("a visitor submits a valid lead with any X-Test-Mode header", async () => {
-          res = await handler({ request: mkReqWithHeader(VALID, "anything"), env });
+          // Strip company so the test stays focused on header behavior:
+          // VALID.company would trigger linkContactToCompany() and require
+          // additional HubSpot mock responses (search/create/associate).
+          res = await handler({ request: mkReqWithHeader({ ...VALID, company: undefined }, "anything"), env });
           body = (await res.json()) as typeof body;
         });
         Then("the response status is {int}", (_ctx, status: number) => {

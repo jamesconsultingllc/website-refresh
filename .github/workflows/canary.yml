@@ -60,17 +60,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "${BASE_URL:-}" ]; then
-            echo "vars.E2E_BASE_URL is not set on the prod environment; cannot run canary." >&2
+          # Defensively normalize BASE_URL: trim surrounding whitespace and
+          # strip ALL trailing slashes. GH `vars.*` values can include
+          # invisible newlines/spaces, and a multi-slash suffix would build
+          # malformed URLs like "$BASE_URL/api/lead" -> ".../api/lead" with
+          # leading "//". Mirrors normalizeBaseUrl in features/e2e/env.ts.
+          normalize_url() {
+            local v="${1-}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            while [[ "$v" == */ ]]; do v="${v%/}"; done
+            printf '%s' "$v"
+          }
+          BASE_URL="$(normalize_url "${BASE_URL:-}")"
+
+          if [ -z "$BASE_URL" ]; then
+            echo "vars.E2E_BASE_URL is not set (or is whitespace-only) on the prod environment; cannot run canary." >&2
             exit 1
           fi
           if [ -z "${HUBSPOT_TOKEN:-}" ]; then
             echo "secrets.HUBSPOT_PRIVATE_APP_TOKEN is not set on the prod environment; cannot verify round-trip." >&2
             exit 1
           fi
-          # Strip trailing slash so endpoint concatenations don't double up
-          # ("$BASE_URL/api/lead" -> "//api/lead").
-          BASE_URL="${BASE_URL%/}"
 
           email="canary+${RUN_ID}-${RUN_ATTEMPT}@${DOMAIN}"
           echo "Canary email: $email"
