@@ -384,6 +384,34 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
     );
 
     RuleScenario(
+      "A blank X-Test-Mode header is rejected",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { error?: string };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token", () => {
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: TEST_TOKEN };
+        });
+        When("a visitor submits a valid lead with a blank X-Test-Mode header", async () => {
+          // Header present but blank/whitespace-only must NOT fall through
+          // to the real HubSpot path. Presence is the opt-in; mismatch fails closed.
+          res = await handler({ request: mkReqWithHeader(VALID, "   "), env });
+          body = (await res.json()) as { error?: string };
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And('the JSON body reports the error as {string}', (_ctx, msg: string) => {
+          expect(body.error).toBe(msg);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
+
+    RuleScenario(
       "Test-mode submissions still enforce input validation",
       ({ Given, When, Then, And }) => {
         let res: Response;

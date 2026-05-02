@@ -85,6 +85,13 @@ Feature: Lead capture API
       And the JSON body reports the error as "test_mode_rejected"
       And no outbound HubSpot call is made
 
+    Scenario: A blank X-Test-Mode header is rejected
+      Given the server is configured with an E2E test-mode token
+      When a visitor submits a valid lead with a blank X-Test-Mode header
+      Then the response status is 403
+      And the JSON body reports the error as "test_mode_rejected"
+      And no outbound HubSpot call is made
+
     Scenario: Test-mode submissions still enforce input validation
       Given the server is configured with an E2E test-mode token
       When a visitor submits an invalid lead with the matching X-Test-Mode header

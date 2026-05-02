@@ -314,10 +314,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // create a real contact in HubSpot. Both sides are .trim()'d defensively
   // because secret stores can include trailing whitespace/newlines.
   const testModeTokenRaw = env.E2E_TEST_MODE_TOKEN;
-  const incomingHeader = request.headers.get("x-test-mode")?.trim();
-  if (incomingHeader && incomingHeader.length > 0) {
+  const rawIncomingHeader = request.headers.get("x-test-mode");
+  if (rawIncomingHeader !== null) {
+    // Header presence (even blank/whitespace) is the opt-in signal. We
+    // intentionally do NOT use `.trim()` to detect presence — a header sent
+    // as `X-Test-Mode: ` (empty/whitespace) must still fail closed rather
+    // than fall through to the real HubSpot path.
+    const incomingHeader = rawIncomingHeader.trim();
     const configured = typeof testModeTokenRaw === "string" ? testModeTokenRaw.trim() : "";
-    if (configured.length === 0 || incomingHeader !== configured) {
+    if (configured.length === 0 || incomingHeader.length === 0 || incomingHeader !== configured) {
       // Generic message — don't leak whether the token is configured.
       return json(403, { error: "test_mode_rejected" });
     }
