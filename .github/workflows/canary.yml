@@ -55,6 +55,9 @@ jobs:
             echo "secrets.HUBSPOT_PRIVATE_APP_TOKEN is not set on the prod environment; cannot verify round-trip." >&2
             exit 1
           fi
+          # Strip trailing slash so endpoint concatenations don't double up
+          # ("$BASE_URL/api/lead" -> "//api/lead").
+          BASE_URL="${BASE_URL%/}"
 
           email="canary+${RUN_ID}@${DOMAIN}"
           echo "Canary email: $email"

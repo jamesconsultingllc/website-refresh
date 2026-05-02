@@ -13,7 +13,11 @@ const PORT = 4173;
 // they can't drift. Setting only E2E_BASE_URL flips the entire suite into
 // deployed mode (no local webServer, route handlers fall through to the
 // network, baseURL points at the live site).
-const DEPLOYED_BASE_URL = process.env.E2E_BASE_URL?.trim();
+//
+// Strip a trailing slash so concatenations like `${baseURL}/api/lead` don't
+// yield `https://host//api/lead` (some CDNs/proxies treat that as a different
+// path or reject it).
+const DEPLOYED_BASE_URL = process.env.E2E_BASE_URL?.trim().replace(/\/+$/, "");
 const useDeployed = !!DEPLOYED_BASE_URL;
 
 // Forward the test-mode shared secret to the deployed /api/lead function so it

@@ -99,3 +99,10 @@ Feature: Lead capture API
       Then the response status is 500
       And the JSON body reports the error as "server_misconfigured"
       And no outbound HubSpot call is made
+
+    Scenario: Whitespace-padded tokens still match via defensive trim on both sides
+      Given the server is configured with an E2E test-mode token surrounded by whitespace
+      When a visitor submits a valid lead with the matching X-Test-Mode header surrounded by whitespace
+      Then the response status is 200
+      And the JSON body reports testMode as true
+      And no outbound HubSpot call is made

@@ -74,10 +74,16 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       }
       await route.fulfill({ response });
     } else {
+      // Mirror what we fulfill so the response-assertion step can verify a
+      // consistent shape in local mode too. Otherwise the assertion is
+      // useDeployed-only and silently degrades to `expect(undefined)`.
+      const localBody = { ok: true, id: "111", deduped: false, companyId: null };
+      call.responseStatus = 200;
+      call.responseBody = localBody;
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ ok: true, id: "111", deduped: false, companyId: null }),
+        body: JSON.stringify(localBody),
       });
     }
   });
@@ -182,19 +188,20 @@ Then('the request Content-Type is {string}', async ({ apiCalls }, expectedConten
 });
 
 Then("the lead API response confirms a successful submission", async ({ apiCalls }) => {
-  // In deployed mode the response body MUST include `testMode: true` to prove
-  // the Pages Function took the test-mode short-circuit. Without this check,
-  // a missing/mismatched E2E_TEST_MODE_TOKEN on the deployed env would route
-  // submissions through to real HubSpot, pollute the CRM, and still let the
-  // E2E suite pass on the form's success UI. In local mode there's no live
-  // function — assert the canned mock body shape instead.
+  // The Pages Function MUST return a successful response. In deployed mode
+  // we additionally require `testMode: true` to prove the function took the
+  // X-Test-Mode short-circuit. Without that proof, a missing/mismatched
+  // E2E_TEST_MODE_TOKEN on the deployed env would silently route submissions
+  // through to real HubSpot, pollute the CRM, and still let the success UI
+  // render. In local mode we mirror the canned mock body so the same
+  // assertion shape works in both modes.
   expect(apiCalls.length).toBeGreaterThan(0);
   const last = apiCalls[apiCalls.length - 1];
+  expect(last.responseStatus).toBe(200);
   if (useDeployed) {
-    expect(last.responseStatus).toBe(200);
     expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
   } else {
-    expect(last.responseStatus).toBeUndefined();
+    expect(last.responseBody).toEqual(expect.objectContaining({ ok: true }));
   }
 });
 

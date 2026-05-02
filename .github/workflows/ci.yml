@@ -560,6 +560,9 @@ jobs:
             echo "vars.E2E_BASE_URL is not set for this environment; cannot probe alias."
             exit 1
           fi
+          # Strip trailing slashes so probe URLs don't end up as host//build-info.json.
+          DEPLOYMENT_URL="${DEPLOYMENT_URL%/}"
+          ALIAS_URL="${ALIAS_URL%/}"
           SLEEP_SECONDS=2
           MAX_ITERATIONS=45
           probe_sha() {
@@ -567,8 +570,10 @@ jobs:
             local url="$2"
             local body="" sha=""
             for i in $(seq 1 $MAX_ITERATIONS); do
-              # Don't fail on transient 4xx/5xx — just keep polling.
-              body=$(curl -s "$url/build-info.json" || true)
+              # Bound each curl: --connect-timeout caps DNS/TCP/TLS handshake,
+              # --max-time caps the entire request. Without these, a single
+              # stalled iteration could hang past the job timeout.
+              body=$(curl -s --connect-timeout 5 --max-time 10 "$url/build-info.json" || true)
               sha=$(echo "$body" | jq -r '.sha // empty' 2>/dev/null || true)
               if [ "$sha" = "$EXPECTED_SHA" ]; then
                 echo "$label is serving SHA $EXPECTED_SHA (after $((i * SLEEP_SECONDS))s, ${i} attempt(s)): $url"

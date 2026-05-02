@@ -305,11 +305,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // deployed-URL E2E suite assert the full request/response contract without
   // polluting the CRM. The server-side env var must be a non-empty string —
   // a missing/empty token disables this path entirely (no equality with "").
-  const testModeToken = env.E2E_TEST_MODE_TOKEN;
-  if (typeof testModeToken === "string" && testModeToken.length > 0) {
-    const incoming = request.headers.get("x-test-mode");
-    if (incoming && incoming === testModeToken) {
-      return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
+  // Both sides are .trim()'d defensively: secrets stores (Cloudflare Pages,
+  // GitHub Actions) occasionally store values with trailing newlines/spaces,
+  // and a strict equality check would silently fail closed and route real
+  // submissions through to HubSpot.
+  const testModeTokenRaw = env.E2E_TEST_MODE_TOKEN;
+  if (typeof testModeTokenRaw === "string") {
+    const testModeToken = testModeTokenRaw.trim();
+    if (testModeToken.length > 0) {
+      const incoming = request.headers.get("x-test-mode")?.trim();
+      if (incoming && incoming === testModeToken) {
+        return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
+      }
     }
   }
 

@@ -443,5 +443,38 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
       },
     );
+
+    RuleScenario(
+      "Whitespace-padded tokens still match via defensive trim on both sides",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        let body: { ok: boolean; testMode?: boolean };
+        let env: Env;
+
+        Given("the server is configured with an E2E test-mode token surrounded by whitespace", () => {
+          // Secret stores (Cloudflare Pages, GitHub Actions) sometimes save
+          // values with trailing newlines. The handler must .trim() both
+          // sides so a slightly-mangled secret doesn't silently route real
+          // submissions through to HubSpot.
+          env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", E2E_TEST_MODE_TOKEN: `\n  ${TEST_TOKEN}  \n` };
+        });
+        When(
+          "a visitor submits a valid lead with the matching X-Test-Mode header surrounded by whitespace",
+          async () => {
+            res = await handler({ request: mkReqWithHeader(VALID, `  ${TEST_TOKEN}  `), env });
+            body = (await res.json()) as typeof body;
+          },
+        );
+        Then("the response status is {int}", (_ctx, status: number) => {
+          expect(res.status).toBe(status);
+        });
+        And("the JSON body reports testMode as true", () => {
+          expect(body.testMode).toBe(true);
+        });
+        And("no outbound HubSpot call is made", () => {
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+      },
+    );
   });
 });
