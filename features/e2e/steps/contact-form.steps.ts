@@ -4,10 +4,12 @@
  * Two execution modes:
  *   - Local (default): boots Vite preview, mocks /api/lead via page.route().
  *   - Deployed (E2E_BASE_URL set): targets the live deployed site, sends
- *     the X-Test-Mode header (configured globally in playwright.config.ts) so
- *     the real Cloudflare Pages Function returns a synthetic success without
- *     polluting HubSpot. Scenarios that simulate network/5xx failures are
- *     tagged @local-only and excluded by `npm run test:e2e:deployed`.
+ *     the X-Test-Mode header on the /api/lead request itself (NOT globally —
+ *     scoping prevents the token from leaking to third-party origins like
+ *     Google Fonts or HubSpot embeds) so the real Cloudflare Pages Function
+ *     returns a synthetic success without polluting HubSpot. Scenarios that
+ *     simulate network/5xx failures are tagged @local-only and excluded by
+ *     `npm run test:e2e:deployed`.
  *
  * Per-scenario state (the `apiCalls` recorder) is provided as a Playwright
  * fixture rather than module-level state. Playwright fixtures are instantiated
@@ -24,6 +26,11 @@ const { Given, When, Then, Before } = createBdd(test);
 // active iff E2E_BASE_URL is set. Keeping both flags would risk drift.
 const useDeployed = !!process.env.E2E_BASE_URL?.trim();
 
+// Test-mode shared secret. Only used to inject `X-Test-Mode` on the /api/lead
+// request itself (NOT globally) so we don't leak the token to third-party
+// origins like Google Fonts or HubSpot embeds.
+const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
+
 Before(async ({ page }) => {
   // Default: don't intercept anything. Each scenario opts in via a Given step.
   await page.unrouteAll({ behavior: "wait" }).catch(() => undefined);
@@ -37,7 +44,8 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
   // Always record the outbound request so contract assertions still work.
   // In deployed mode we observe the live request and let it hit the real
-  // /api/lead function (which short-circuits via X-Test-Mode). In local mode
+  // /api/lead function (with X-Test-Mode injected on this request only — not
+  // global, to avoid leaking the token to third-party origins). In local mode
   // we additionally fulfill with a canned 200 response.
   await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
@@ -48,7 +56,9 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       contentType: await req.headerValue("content-type"),
     });
     if (useDeployed) {
-      await route.continue();
+      const headers = { ...req.headers() };
+      if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
+      await route.continue({ headers });
     } else {
       await route.fulfill({
         status: 200,

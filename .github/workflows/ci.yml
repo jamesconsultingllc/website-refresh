@@ -52,6 +52,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
     branches: [main, develop, "release/**"]
+    # PR pipeline (build/E2E/preview) is skipped for docs-only diffs. The
+    # `closed` action evaluates paths-ignore against the full PR diff (not
+    # just the latest push), so a PR that ever introduced code changes will
+    # still trigger cleanup on close even if the final commit is docs-only.
+    paths-ignore: *docs-ignore
   workflow_dispatch:
     inputs:
       target_env:
@@ -60,12 +65,13 @@ on:
         type: choice
         options: [dev, staging, prod]
 
-# Cancel superseded runs on the same ref. Cloudflare Pages deploys are atomic
-# (a cancelled deploy doesn't leave the live site half-published), so it's safe
-# to cancel an in-flight pipeline when a newer commit arrives.
+# Cancel superseded runs on the same ref ONLY for PRs. Push/dispatch (which run
+# the deploy → e2e-deployed → rollback chain) must never be canceled mid-flight:
+# canceling between deploy and rollback would leave a bad deployment live with
+# no chance to roll back. PR runs are pure validation and safe to cancel.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

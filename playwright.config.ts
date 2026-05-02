@@ -16,11 +16,13 @@ const PORT = 4173;
 const DEPLOYED_BASE_URL = process.env.E2E_BASE_URL?.trim();
 const useDeployed = !!DEPLOYED_BASE_URL;
 
-// Forward the test-mode shared secret to every browser request so the deployed
-// /api/lead function returns a synthetic success without polluting HubSpot.
-// Fail fast if we're targeting a live URL without a token — the alternative is
-// silently creating real HubSpot contacts on every CI run, which is exactly
-// what the test-mode header is designed to prevent.
+// Forward the test-mode shared secret to the deployed /api/lead function so it
+// short-circuits without writing to HubSpot. We DO NOT set this header globally
+// via `use.extraHTTPHeaders` because that leaks the token to every request the
+// browser makes, including third-party origins (Google Fonts, HubSpot embed,
+// etc. loaded from index.html). Instead the token is exposed here and step
+// definitions inject it via `route.continue({ headers })` only on /api/lead
+// requests. Step definitions read it from process.env directly.
 const TEST_MODE_TOKEN = process.env.E2E_TEST_MODE_TOKEN?.trim();
 if (useDeployed && !TEST_MODE_TOKEN) {
   throw new Error(
@@ -29,11 +31,6 @@ if (useDeployed && !TEST_MODE_TOKEN) {
       "real HubSpot contacts on every test. Set E2E_TEST_MODE_TOKEN to the value " +
       "configured as a Cloudflare Pages secret on the target environment.",
   );
-}
-
-const extraHTTPHeaders: Record<string, string> = {};
-if (useDeployed && TEST_MODE_TOKEN) {
-  extraHTTPHeaders["X-Test-Mode"] = TEST_MODE_TOKEN;
 }
 
 export default defineConfig({
@@ -45,7 +42,6 @@ export default defineConfig({
   use: {
     baseURL: useDeployed ? DEPLOYED_BASE_URL : `http://localhost:${PORT}`,
     trace: "on-first-retry",
-    extraHTTPHeaders: Object.keys(extraHTTPHeaders).length ? extraHTTPHeaders : undefined,
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
