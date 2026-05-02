@@ -20,12 +20,17 @@ export type ApiCall = {
   contentType: string | null;
   // Populated for the matching POST /api/lead request when the route
   // handler successfully fulfills (local mode) or observes a real response
-  // (deployed mode). NOT populated for steps that abort or short-circuit
-  // before a response — specifically `the lead endpoint cannot be reached`
-  // (route.abort) and `the lead endpoint returns HTTP 500` (success-only
-  // assertions don't run on those scenarios anyway). Treat these as
-  // optional everywhere except the `lead API response confirms a successful
-  // submission` Then step.
+  // (deployed mode). NOT populated for the negative-path steps:
+  //   - `the lead endpoint cannot be reached` aborts via `route.abort`
+  //     and never produces a response at all.
+  //   - `the lead endpoint returns HTTP 500` DOES fulfill a response
+  //     (`route.fulfill({ status: 500, ... })`), but its handler never
+  //     copies that fulfilled response onto the recorded `ApiCall`, so
+  //     the fields stay unset. Success-only assertions don't run on the
+  //     500 scenario anyway; if you add assertions around the 500 path
+  //     later, populate these fields from inside that step's handler.
+  // Treat these as optional everywhere except the `lead API response
+  // confirms a successful submission` Then step.
   //
   // Local mode (success): written synchronously alongside the request
   //   inside the `route.fulfill` handler.

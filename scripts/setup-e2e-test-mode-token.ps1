@@ -56,6 +56,11 @@
   sends the NEW one, which surfaces as `403 test_mode_rejected` in the
   deployed E2E runs until the preview secret catches up.
 
+  Only allowed alongside -ExistingToken (same footgun as a subset
+  -Environments rotation). When generating a fresh token, the script
+  refuses -SkipPreview so the dev/staging deployed envs can't be stranded
+  on the old preview secret.
+
 .EXAMPLE
   ./scripts/setup-e2e-test-mode-token.ps1 -Repo org/repo -CfAccountId abc123 -CfProject my-site
 
@@ -96,6 +101,24 @@ Require-Param 'Repo' $Repo
 Require-Param 'CfAccountId' $CfAccountId
 Require-Param 'CfProject' $CfProject
 
+# Preflight: GitHub CLI must be installed AND authenticated before we touch
+# any Pages secrets. Pages writes happen first (see ORDERING note below)
+# and we DO NOT roll them back on a later `gh secret set` failure, so a
+# missing/unauthed `gh` discovered halfway through would leave Pages
+# holding the new token while every GitHub env still holds the old one.
+# Verifying `gh` up front turns that into a no-op failure before any
+# state changes.
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+    throw "gh CLI not found on PATH. Install it (https://cli.github.com/) before running this script — it's required to write GitHub environment secrets and we refuse to touch Cloudflare Pages first if the GitHub side can't possibly succeed."
+}
+# `gh auth status` exits non-zero when not authenticated. Capture stderr so
+# the thrown message includes gh's own diagnostic (e.g. "You are not logged
+# into any GitHub hosts").
+$ghAuth = & gh auth status 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw "gh CLI is not authenticated (gh auth status exit $LASTEXITCODE): $ghAuth. Run `gh auth login` before retrying — see preflight comment in this script for why we refuse to write Pages first."
+}
+
 # Guard against the "subset rotation strands omitted envs" footgun. If the
 # caller is generating a fresh token (the default) but only updating a
 # subset of GitHub environments, the omitted environments will keep
@@ -103,32 +126,35 @@ Require-Param 'CfProject' $CfProject
 # their deployed E2E will start failing with 403 test_mode_rejected. The
 # only safe subset use-case is propagating an already-rotated token to a
 # missing/new environment, which requires -ExistingToken.
+#
+# `-SkipPreview` is the same footgun in a different shape: `develop` (dev
+# alias) and `release/*` (staging alias) deploy to Cloudflare's PREVIEW
+# environment, so generating a fresh token and writing it only to Pages
+# `production` leaves dev/staging deployed E2E validating against the
+# OLD preview secret while CI sends the NEW one. So `-SkipPreview` is
+# also only allowed alongside `-ExistingToken`.
 $DefaultEnvironments = @('dev', 'staging', 'prod')
 $missing = $DefaultEnvironments | Where-Object { $_ -notin $Environments }
-if ($missing.Count -gt 0 -and [string]::IsNullOrWhiteSpace($ExistingToken)) {
-    throw ("Refusing to rotate to a fresh token while omitting GitHub environments: $($missing -join ', '). " +
-           "Either include all environments ($($DefaultEnvironments -join ', ')) or pass -ExistingToken to propagate " +
-           "an already-rotated token to the listed subset.")
+if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
+    if ($missing.Count -gt 0) {
+        throw ("Refusing to rotate to a fresh token while omitting GitHub environments: $($missing -join ', '). " +
+               "Either include all environments ($($DefaultEnvironments -join ', ')) or pass -ExistingToken to propagate " +
+               "an already-rotated token to the listed subset.")
+    }
+    if ($SkipPreview) {
+        throw ("Refusing to rotate to a fresh token with -SkipPreview. The Cloudflare Pages 'preview' environment serves " +
+               "branch deploys (develop -> dev, release/* -> staging), so writing only the 'production' Pages secret while " +
+               "GitHub's dev/staging env secrets receive the new token will produce 403 test_mode_rejected on every " +
+               "deployed E2E run for those branches. Pass -ExistingToken to legitimately propagate an already-rotated " +
+               "value, or drop -SkipPreview to write both Pages environments.")
+    }
 }
 
 # Generate a 32-byte random hex token unless the caller supplied one.
 # Uses .NET RandomNumberGenerator for cross-platform crypto-quality entropy
 # (avoids dependency on `openssl` which isn't on Windows by default).
 if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
-    # Refuse subset -Environments when generating a fresh token. The CF
-    # Pages secret is shared by every environment that runs deployed E2E
-    # (dev/staging/prod all hit the same Pages project), so rotating to a
-    # new value while leaving any GitHub env secret on the OLD value would
-    # leave the omitted env's deployed E2E job failing with `403
-    # test_mode_rejected` until it's rotated separately. Subset is only
-    # sensible when pushing a KNOWN existing value (-ExistingToken).
-    $defaultEnvs = @('dev', 'staging', 'prod')
-    $missing = @($defaultEnvs | Where-Object { $_ -notin $Environments })
-    if ($missing.Count -gt 0) {
-        throw ("-Environments must include all of [$(($defaultEnvs) -join ', ')] when generating a fresh token (missing: $($missing -join ', ')). " +
-               "The Cloudflare Pages secret is shared across environments, so rotating without updating every GitHub env secret would break the omitted envs with 403 test_mode_rejected. " +
-               "Pass -ExistingToken to push a known value to a subset.")
-    }
+    # Subset/-SkipPreview footguns already rejected upfront (see guard above).
     $bytes = [byte[]]::new(32)
     [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
     $Token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
