@@ -17,12 +17,19 @@
 interface Env {
   HUBSPOT_PRIVATE_APP_TOKEN: string;
   // Optional shared secret for E2E tests against the deployed environment.
-  // When the request carries `X-Test-Mode: <token>` matching this value, the
-  // function performs full input validation but skips the HubSpot fetch and
-  // returns a synthetic 200. The equality check below disables this path
-  // entirely when the env var is unset OR when it is set to an empty/
-  // whitespace-only string (the value is trimmed and length-checked before
-  // any comparison runs). Treat that as the safe default for production.
+  // When the request carries `X-Test-Mode: <token>` matching this value AND
+  // the rest of the configuration is valid (HubSpot token present, request
+  // body passes validation), the function skips the HubSpot fetch and returns
+  // a synthetic 200. The misconfiguration guard for `HUBSPOT_PRIVATE_APP_TOKEN`
+  // runs BEFORE this short-circuit, so a deployed env with the HubSpot token
+  // missing still returns `500 server_misconfigured` even with a matching
+  // `X-Test-Mode` header — that is intentional (forces the deployed E2E to
+  // exercise a fully-configured Pages function rather than silently passing).
+  // The presence of the header (regardless of value) is the opt-in signal:
+  // a present-but-mismatched/blank header fails closed with `403 test_mode_rejected`.
+  // The path is disabled entirely when this env var is unset OR set to an
+  // empty/whitespace-only string (the value is trimmed and length-checked
+  // before any comparison runs). Treat that as the safe default for production.
   E2E_TEST_MODE_TOKEN?: string;
 }
 
