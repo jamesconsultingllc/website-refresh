@@ -17,15 +17,16 @@
  * Normalize a base URL: trim whitespace and strip any trailing slashes.
  * Returns undefined if the input is missing or empty after normalization.
  *
- * Implementation note: assigning the trimmed value to a local before calling
- * `.replace` keeps the null-safety obvious at a glance. (The short form
+ * Implementation note: the null check, trim, and replace are split into
+ * separate statements so each step is obvious at a glance. (The short form
  * `raw?.trim().replace(...)` is also safe — the optional chain short-circuits
  * the whole expression — but the explicit form is harder to misread.)
  */
 export function normalizeBaseUrl(raw: string | undefined): string | undefined {
   if (raw == null) return undefined;
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  return trimmed.length > 0 ? trimmed : undefined;
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped.length > 0 ? stripped : undefined;
 }
 
 export const DEPLOYED_BASE_URL = normalizeBaseUrl(process.env.E2E_BASE_URL);

@@ -46,7 +46,7 @@ export default defineConfig({
     // failure, which would expose that token to anyone with read access to
     // workflow artifacts. So in deployed mode we disable all three. Local
     // mode never sees the real token (mocks only), so traces stay on for
-    // debugability.
+    // debuggability.
     trace: useDeployed ? "off" : "on-first-retry",
     // Videos are off in both modes — local runs already retain a screenshot
     // on failure (above) and the trace gives full reproduction context.
