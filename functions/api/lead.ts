@@ -22,7 +22,8 @@ interface Env {
   // HubSpot-token presence), the function skips the HubSpot fetch and
   // returns a synthetic 200. The header is NOT consulted before those
   // checks, so:
-  //   - malformed JSON / missing fields  → 400 validation_failed (regardless of header)
+  //   - malformed JSON                    → 400 invalid_json (regardless of header)
+  //   - field validation failure          → 400 validation_failed (regardless of header)
   //   - missing HUBSPOT_PRIVATE_APP_TOKEN → 500 server_misconfigured (regardless of header)
   // Only after both pass do we evaluate the header. This is intentional —
   // it forces the deployed E2E to exercise a fully-configured Pages function
@@ -315,7 +316,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // E2E test-mode short-circuit. By the time control reaches here, three
   // earlier checks have already run and a 4xx/5xx may have already been
   // returned regardless of any X-Test-Mode header:
-  //   1. JSON parse + content-type sanity     → 400 invalid_request
+  //   1. JSON parse                          → 400 invalid_json
   //   2. Per-field validation (length/email)  → 400 validation_failed
   //   3. HUBSPOT_PRIVATE_APP_TOKEN presence   → 500 server_misconfigured
   // The decision table below applies ONLY after those three pass, so an
