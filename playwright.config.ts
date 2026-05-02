@@ -48,7 +48,12 @@ export default defineConfig({
     // mode never sees the real token (mocks only), so traces stay on for
     // debugability.
     trace: useDeployed ? "off" : "on-first-retry",
-    video: useDeployed ? "off" : "off",
+    // Videos are off in both modes — local runs already retain a screenshot
+    // on failure (above) and the trace gives full reproduction context.
+    // Adding video would only inflate report size for marginal debug value.
+    // Kept as a plain literal (rather than a useDeployed conditional) so
+    // intent is explicit and not mistakable for a missed local-mode setting.
+    video: "off",
     screenshot: useDeployed ? "off" : "only-on-failure",
   },
   projects: [
