@@ -226,6 +226,30 @@ describe("POST /api/lead — server configuration", () => {
     expect(await res.json()).toEqual({ error: "server_misconfigured" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("treats a whitespace-only HubSpot token as missing (500 + server_misconfigured)", async () => {
+    const res = await handler({
+      request: mkReq(VALID),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "   \n" },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "server_misconfigured" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("trims whitespace-padded HubSpot tokens before sending to HubSpot", async () => {
+    queue(
+      { status: 201, _json: { id: "999" } },
+      { status: 200, _json: { results: [] } },
+    );
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "  padded-tkn\n" },
+    });
+    expect(res.status).toBe(200);
+    const authHeader = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
+    expect(authHeader.Authorization).toBe("Bearer padded-tkn");
+  });
 });
 
 describe("POST /api/lead — happy path", () => {

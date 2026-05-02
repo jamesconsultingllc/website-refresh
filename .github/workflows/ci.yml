@@ -575,6 +575,15 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ needs.resolve-env.outputs.target }}
     timeout-minutes: 15
+    outputs:
+      # `true` only when the Playwright run itself failed (i.e., the deployed
+      # build is actually broken from the user's perspective). Pre-Playwright
+      # failures — missing vars.E2E_BASE_URL, empty wrangler-action
+      # deployment-url, alias propagation timeout in the probe step, etc. —
+      # leave this empty/false so we don't roll back a healthy new deployment
+      # over a CI configuration glitch. The rollback job keys off this output
+      # rather than `needs.e2e-deployed.result == 'failure'` for that reason.
+      playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
     steps:
       - uses: actions/checkout@v4
 
@@ -669,10 +678,35 @@ jobs:
           probe_sha "Alias URL" "$ALIAS_URL"
 
       - name: Run E2E against deployed URL (X-Test-Mode header)
+        id: playwright
+        continue-on-error: true
         env:
           E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
           E2E_TEST_MODE_TOKEN: ${{ secrets.E2E_TEST_MODE_TOKEN }}
         run: npm run test:e2e:deployed
+
+      # Capture the Playwright step's outcome BEFORE we re-fail the job, so
+      # the rollback job can distinguish "Playwright found a real regression"
+      # from "the job failed for a CI/config reason that doesn't justify
+      # reverting traffic to the previous deployment."
+      - name: Record Playwright outcome
+        id: pw-outcome
+        if: always()
+        run: |
+          if [ "${{ steps.playwright.outcome }}" = "failure" ]; then
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Re-fail the job if Playwright failed (the `continue-on-error: true`
+      # above is purely so we can capture .outcome; we do NOT want the job
+      # to succeed when E2E fails).
+      - name: Fail job on Playwright failure
+        if: steps.playwright.outcome == 'failure'
+        run: |
+          echo "::error::Playwright E2E suite failed against the deployed URL."
+          exit 1
 
       - name: Upload Playwright report on failure
         if: failure()
@@ -689,13 +723,19 @@ jobs:
   rollback:
     name: Rollback Pages deployment
     needs: [resolve-env, deploy, e2e-deployed]
-    # Fire only when deploy succeeded but a downstream check (e2e-deployed) failed,
-    # AND we captured a prior deployment id to roll back to. If `previous_deployment_id`
-    # is empty (first deploy for this branch), there's nothing to roll back.
+    # Fire only when:
+    #   1. the new deployment succeeded (deploy.result == 'success'),
+    #   2. the Playwright suite itself FAILED against it (per the
+    #      `playwright_failed` output of e2e-deployed — this is intentionally
+    #      narrower than `needs.e2e-deployed.result == 'failure'` so a CI/config
+    #      glitch in the e2e-deployed job doesn't roll back a healthy deploy),
+    #   3. and we captured a prior deployment id to roll back to. If
+    #      `previous_deployment_id` is empty (first deploy for this branch),
+    #      there's nothing to roll back.
     if: >-
       always()
       && needs.deploy.result == 'success'
-      && needs.e2e-deployed.result == 'failure'
+      && needs.e2e-deployed.outputs.playwright_failed == 'true'
       && needs.deploy.outputs.previous_deployment_id != ''
     runs-on: ubuntu-latest
     environment: ${{ needs.resolve-env.outputs.target }}

@@ -15,7 +15,12 @@
  */
 
 interface Env {
-  HUBSPOT_PRIVATE_APP_TOKEN: string;
+  // Marked optional because the runtime treats absent/empty/whitespace-only
+  // as "not configured" and returns `500 server_misconfigured` rather than
+  // crashing. Tests pass `env: {}` (sometimes via type-cast) to exercise
+  // that path; making the type optional reflects runtime reality and stops
+  // future code from assuming the token is always a non-empty string.
+  HUBSPOT_PRIVATE_APP_TOKEN?: string;
   // Optional shared secret for E2E tests against the deployed environment.
   // When the request carries `X-Test-Mode: <token>` matching this value AND
   // earlier checks have already passed (JSON parse + field validation +
@@ -308,8 +313,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // short-circuit. Otherwise a deployed env with a missing token would return
   // 200 to the test suite and ship green, while real submissions 500. Putting
   // the misconfiguration guard above test-mode forces the deployed E2E to
-  // actually exercise a fully-configured Pages function.
-  if (!env.HUBSPOT_PRIVATE_APP_TOKEN) {
+  // actually exercise a fully-configured Pages function. Treat empty / whitespace-
+  // only values as missing (some secret stores let an unset secret materialise
+  // as `""` rather than `undefined`, and a whitespace-padded token is not a
+  // working token in HubSpot's API anyway).
+  const hubspotToken =
+    typeof env.HUBSPOT_PRIVATE_APP_TOKEN === "string" ? env.HUBSPOT_PRIVATE_APP_TOKEN.trim() : "";
+  if (hubspotToken.length === 0) {
     return json(500, { error: "server_misconfigured" });
   }
 
@@ -363,7 +373,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const hsRes = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${env.HUBSPOT_PRIVATE_APP_TOKEN}`,
+      Authorization: `Bearer ${hubspotToken}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ properties }),
@@ -395,7 +405,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let companyId: string | null = null;
   if (contactId && isNonEmptyString(body.company, 120)) {
     companyId = await linkContactToCompany(
-      env.HUBSPOT_PRIVATE_APP_TOKEN,
+      hubspotToken,
       contactId,
       (body.company as string).trim(),
       properties.email,
