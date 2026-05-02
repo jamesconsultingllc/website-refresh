@@ -101,7 +101,22 @@ jobs:
   build:
     name: Lint · Typecheck · Test · Build
     # Skip on PR-close events — those only need the cleanup job below.
-    if: github.event.action != 'closed'
+    #
+    # Also skip on `pull_request` sync events when the head branch is
+    # `release/*` or `hotfix/*`. Those branches always have a corresponding
+    # `push` trigger (see `on.push.branches`) which runs this job already on
+    # the same commit; rerunning it on the PR sync just duplicates ~3 min of
+    # CI work. Branch protection on the PR's base (e.g. `main`) still sees
+    # the check via the commit SHA — checks are tied to commits, not events.
+    if: >-
+      github.event.action != 'closed'
+      && !(
+        github.event_name == 'pull_request'
+        && (
+          startsWith(github.event.pull_request.head.ref, 'release/')
+          || startsWith(github.event.pull_request.head.ref, 'hotfix/')
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -154,7 +169,17 @@ jobs:
 
   e2e-local:
     name: E2E · Mocked (PR feedback)
-    if: github.event.action != 'closed'
+    # Mirror the build job's gate: skip on PR-close, and skip on PR sync
+    # for release/hotfix head branches (the push run already covers them).
+    if: >-
+      github.event.action != 'closed'
+      && !(
+        github.event_name == 'pull_request'
+        && (
+          startsWith(github.event.pull_request.head.ref, 'release/')
+          || startsWith(github.event.pull_request.head.ref, 'hotfix/')
+        )
+      )
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -201,15 +226,18 @@ jobs:
     # Only on PR open/sync/reopen, only from same-repo branches (forks have no
     # access to CLOUDFLARE_API_TOKEN), only for sanctioned head-branch prefixes
     # so we don't preview-deploy random branches by accident.
+    #
+    # release/* and hotfix/* are deliberately EXCLUDED here. Pushes to those
+    # branches go through the deploy → e2e-deployed → rollback chain on the
+    # `push` trigger, which produces a real staging (release/*) or prod
+    # (hotfix/* once merged to main) deployment. A separate per-PR preview
+    # would be redundant — reviewers should validate against the staging URL,
+    # which is the exact build that goes to production.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action != 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
-      )
+      && startsWith(github.event.pull_request.head.ref, 'feature/')
     needs: [build, e2e-local]
     runs-on: ubuntu-latest
     timeout-minutes: 10
