@@ -18,18 +18,21 @@ interface Env {
   HUBSPOT_PRIVATE_APP_TOKEN: string;
   // Optional shared secret for E2E tests against the deployed environment.
   // When the request carries `X-Test-Mode: <token>` matching this value AND
-  // the rest of the configuration is valid (HubSpot token present, request
-  // body passes validation), the function skips the HubSpot fetch and returns
-  // a synthetic 200. The misconfiguration guard for `HUBSPOT_PRIVATE_APP_TOKEN`
-  // runs BEFORE this short-circuit, so a deployed env with the HubSpot token
-  // missing still returns `500 server_misconfigured` even with a matching
-  // `X-Test-Mode` header — that is intentional (forces the deployed E2E to
-  // exercise a fully-configured Pages function rather than silently passing).
-  // The presence of the header (regardless of value) is the opt-in signal:
-  // a present-but-mismatched/blank header fails closed with `403 test_mode_rejected`.
-  // The path is disabled entirely when this env var is unset OR set to an
-  // empty/whitespace-only string (the value is trimmed and length-checked
-  // before any comparison runs). Treat that as the safe default for production.
+  // earlier checks have already passed (JSON parse + field validation +
+  // HubSpot-token presence), the function skips the HubSpot fetch and
+  // returns a synthetic 200. The header is NOT consulted before those
+  // checks, so:
+  //   - malformed JSON / missing fields  → 400 validation_failed (regardless of header)
+  //   - missing HUBSPOT_PRIVATE_APP_TOKEN → 500 server_misconfigured (regardless of header)
+  // Only after both pass do we evaluate the header. This is intentional —
+  // it forces the deployed E2E to exercise a fully-configured Pages function
+  // with a fully-formed payload rather than silently passing on a 200.
+  // Once we reach the test-mode branch, presence of the header (regardless
+  // of value) is the opt-in signal: a present-but-mismatched/blank header
+  // fails closed with `403 test_mode_rejected`. The path is disabled
+  // entirely when this env var is unset OR set to an empty/whitespace-only
+  // string (the value is trimmed and length-checked before any comparison
+  // runs). Treat that as the safe default for production.
   E2E_TEST_MODE_TOKEN?: string;
 }
 
@@ -309,9 +312,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(500, { error: "server_misconfigured" });
   }
 
-  // E2E test-mode short-circuit. If the request carries an X-Test-Mode header,
-  // we treat that as an opt-in declaration of test-mode intent and require a
-  // match against the server-side token:
+  // E2E test-mode short-circuit. By the time control reaches here, three
+  // earlier checks have already run and a 4xx/5xx may have already been
+  // returned regardless of any X-Test-Mode header:
+  //   1. JSON parse + content-type sanity     → 400 invalid_request
+  //   2. Per-field validation (length/email)  → 400 validation_failed
+  //   3. HUBSPOT_PRIVATE_APP_TOKEN presence   → 500 server_misconfigured
+  // The decision table below applies ONLY after those three pass, so an
+  // invalid payload from an E2E test gets the same 400 a real visitor would,
+  // not a 200 (and not test_mode_rejected). After all three guards pass:
   //   - header absent       → normal flow (real HubSpot path)
   //   - header + match      → synthetic 200, no HubSpot side effects
   //   - header + mismatch   → 403 (fail closed; do NOT fall through to HubSpot)
