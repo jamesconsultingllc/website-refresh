@@ -87,16 +87,28 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
           );
           call.responseBody = undefined;
         }
+        // `upstream.text()` already decoded any compression. Strip
+        // headers that describe the on-the-wire encoding/length so the
+        // browser doesn't try to re-decompress the already-decoded body
+        // (would produce garbled UTF-8) or trip on a length mismatch.
+        const fulfillHeaders = { ...upstream.headers() };
+        delete fulfillHeaders["content-encoding"];
+        delete fulfillHeaders["content-length"];
+        delete fulfillHeaders["transfer-encoding"];
         await route.fulfill({
           status: upstream.status(),
-          headers: upstream.headers(),
+          headers: fulfillHeaders,
           body: text,
         });
       } catch (err) {
-        if (err instanceof Error && /closed/i.test(err.message)) {
-          // Page/context torn down mid-proxy. Drop the route — the
-          // missing `responseStatus` will make the Then assertion fail
-          // with a clear cause.
+        // Match Playwright's teardown messages specifically (e.g.
+        // "Target page, context or browser has been closed", "Target
+        // closed") so an unrelated network "connection closed" error
+        // doesn't get silently swallowed and leave the test hanging.
+        if (err instanceof Error && /target.*closed/i.test(err.message)) {
+          console.warn(
+            `[e2e] /api/lead route dropped by page teardown: ${err.message}`
+          );
           return;
         }
         throw err;
@@ -224,13 +236,16 @@ Then("the lead API response confirms a successful submission", async ({ apiCalls
   // render. In local mode we mirror the canned mock body so the same
   // assertion shape works in both modes.
   //
-  // `responseStatus` and `responseBody` are populated synchronously by the
-  // route handler in the matching Given step (in deployed mode via
-  // `route.fetch` + `route.fulfill`, in local mode via the canned mock),
-  // so by the time this Then step runs — i.e. after the page's own fetch
-  // resolves — both fields are already set. No polling needed.
+  // The `When` step ("press the Send message button") returns as soon as
+  // the click is dispatched — not when the page's fetch resolves. In
+  // deployed mode the route handler still has the upstream `route.fetch`
+  // round-trip in flight at this point, so `responseStatus` may not yet
+  // be set. `expect.poll` waits for the route handler to complete; in
+  // local mode it resolves on the first tick (mock fulfills synchronously).
+  await expect
+    .poll(() => apiCalls.at(-1)?.responseStatus, { timeout: 5_000 })
+    .toBe(200);
   const last = apiCalls.at(-1)!;
-  expect(last.responseStatus).toBe(200);
   if (useDeployed) {
     expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
   } else {
