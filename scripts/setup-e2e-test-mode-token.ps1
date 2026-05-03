@@ -223,13 +223,15 @@ try {
     # no redeploy is triggered before this script is re-run successfully,
     # production traffic is unaffected. The `finally` block below does
     # NOT roll Pages back, because we don't have the old token value.
-    foreach ($env in $Environments) {
+    # Use $ghEnv (not $env) as the loop variable so it doesn't shadow or get
+    # confused with PowerShell's $env: environment-variable drive.
+    foreach ($ghEnv in $Environments) {
         # gh reads the secret value from stdin when --body is omitted.
-        $Token | gh secret set E2E_TEST_MODE_TOKEN --repo $Repo --env $env | Out-Null
+        $Token | gh secret set E2E_TEST_MODE_TOKEN --repo $Repo --env $ghEnv | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "gh secret set failed for env=$env (exit $LASTEXITCODE) — Pages secrets were already updated; re-run the script after fixing the gh issue, BEFORE redeploying Pages."
+            throw "gh secret set failed for env=$ghEnv (exit $LASTEXITCODE) — Pages secrets were already updated; re-run the script after fixing the gh issue, BEFORE redeploying Pages."
         }
-        Write-Host "✓ gh secret set on $Repo env=$env"
+        Write-Host "✓ gh secret set on $Repo env=$ghEnv"
     }
 }
 finally {
