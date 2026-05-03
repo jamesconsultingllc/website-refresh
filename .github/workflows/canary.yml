@@ -1,0 +1,161 @@
+name: Nightly canary
+
+# End-to-end live HubSpot smoke test. Runs nightly against the production
+# deployment by submitting a real lead, asserting the contact was created,
+# then deleting it via the HubSpot API so the CRM stays clean.
+#
+# Unlike the deployed-URL E2E in ci.yml (which uses X-Test-Mode to short-circuit
+# before HubSpot), this workflow exercises the real HubSpot create + verify +
+# archive round-trip for a contact. The submitted payload deliberately omits
+# `company`, so the company-search/create/association branch
+# (`linkContactToCompany`) is NOT exercised here — that path is covered by
+# unit tests in features/api/lead-api.feature.test.ts. Asserting the live
+# integration end-to-end on the contact half is enough for the canary's
+# purpose (catching token/scope/route regressions in production); attempting
+# to clean up associated companies risks deleting real CRM data when a
+# canary domain happens to collide with an existing customer record. If the
+# canary stops producing contacts, alerting catches a HubSpot integration
+# regression even when the synthetic E2E path stays green.
+#
+# Required GitHub repository secrets:
+#   HUBSPOT_PRIVATE_APP_TOKEN  — same token as the Pages function (needs
+#                                crm.objects.contacts.read/write to delete)
+#
+# Required GitHub Actions variables (read via `vars.*`):
+#   E2E_BASE_URL               — REQUIRED. Base URL of the live site (e.g.
+#                                https://jamesconsulting.biz). The job will
+#                                fail fast if this is unset.
+#   CANARY_EMAIL_DOMAIN        — OPTIONAL. Domain used for canary email
+#                                local-parts (e.g. `canary.jamesconsulting.test`).
+#                                Should be a domain you own or sink so HubSpot
+#                                won't email real humans. Falls back to
+#                                "canary.jamesconsulting.test" when unset.
+#
+# Variable resolution: the canary job declares `environment: prod`, so any
+# variable defined on the `prod` GitHub environment is preferred — but `vars.*`
+# also reads repository-level variables, so either scope works in practice.
+# Prefer the `prod` environment scope for production secrets and the URL so
+# they aren't accidentally inherited by other workflows.
+
+on:
+  schedule:
+    # 06:00 UTC = 02:00 ET (off-peak)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    name: Canary lead submission
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 5
+    steps:
+      - name: Submit canary lead and verify HubSpot round-trip
+        env:
+          BASE_URL: ${{ vars.E2E_BASE_URL }}
+          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
+          DOMAIN: ${{ vars.CANARY_EMAIL_DOMAIN || 'canary.jamesconsulting.test' }}
+          RUN_ID: ${{ github.run_id }}
+          # github.run_id is stable across re-runs of the same workflow run,
+          # so a re-run would reuse the same canary email — HubSpot's
+          # duplicate handling could then fail the verification/cleanup. Mix
+          # in run_attempt to guarantee uniqueness across re-runs.
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          # Defensively normalize BASE_URL: trim surrounding whitespace and
+          # strip ALL trailing slashes. GH `vars.*` values can include
+          # invisible newlines/spaces, and a multi-slash suffix would build
+          # malformed URLs like "$BASE_URL/api/lead" -> ".../api/lead" with
+          # leading "//". Mirrors normalizeBaseUrl in features/e2e/env.ts.
+          normalize_url() {
+            local v="${1-}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            while [[ "$v" == */ ]]; do v="${v%/}"; done
+            printf '%s' "$v"
+          }
+          BASE_URL="$(normalize_url "${BASE_URL:-}")"
+
+          if [ -z "$BASE_URL" ]; then
+            echo "vars.E2E_BASE_URL is not set (or is whitespace-only) on the prod environment; cannot run canary." >&2
+            exit 1
+          fi
+          if [ -z "${HUBSPOT_TOKEN:-}" ]; then
+            echo "secrets.HUBSPOT_PRIVATE_APP_TOKEN is not set on the prod environment; cannot verify round-trip." >&2
+            exit 1
+          fi
+
+          email="canary+${RUN_ID}-${RUN_ATTEMPT}@${DOMAIN}"
+          echo "Canary email: $email"
+
+          # 1. Submit the lead through the public endpoint (no test-mode header).
+          payload=$(jq -n \
+            --arg fn "Canary" \
+            --arg ln "Bot" \
+            --arg email "$email" \
+            --arg msg "Automated nightly canary run ${RUN_ID}." \
+            '{firstname:$fn, lastname:$ln, email:$email, message:$msg}')
+
+          submit=$(curl -fsS -X POST "$BASE_URL/api/lead" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+          echo "Submit response: $submit"
+
+          ok=$(echo "$submit" | jq -r '.ok // false')
+          contact_id=$(echo "$submit" | jq -r '.id // empty')
+          if [ "$ok" != "true" ] || [ -z "$contact_id" ]; then
+            echo "Canary lead submission failed."
+            exit 1
+          fi
+          echo "Created HubSpot contact id: $contact_id"
+
+          # Best-effort cleanup on any subsequent failure: archive the contact
+          # so the CRM doesn't accumulate canary noise on partial runs (e.g.,
+          # the verify step fails or HubSpot returns 5xx during the explicit
+          # DELETE below). The trap is disabled at the end of a successful
+          # run so we don't double-archive. `set +e` around curl protects the
+          # exit code we want to preserve. HubSpot DELETE is idempotent
+          # against an already-archived contact (returns 204), so a race
+          # between the trap and the explicit cleanup is harmless.
+          cleanup_contact() {
+            local code=$?
+            echo "Trap fired (exit=$code). Best-effort archive of contact $contact_id..." >&2
+            set +e
+            curl -fsS -X DELETE \
+              -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+              "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}" >&2 || true
+            set -e
+            exit "$code"
+          }
+          trap cleanup_contact EXIT
+
+          # 2. Verify HubSpot has the contact (sanity check — defends against
+          #    a future regression where the function returns ok without
+          #    actually persisting upstream).
+          verify=$(curl -fsS \
+            -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+            "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}")
+          echo "$verify" | jq '{id, properties:{email:.properties.email, firstname:.properties.firstname}}'
+
+          got_email=$(echo "$verify" | jq -r '.properties.email // empty')
+          if [ "$got_email" != "$email" ]; then
+            echo "HubSpot contact email mismatch: expected '$email', got '$got_email'"
+            exit 1
+          fi
+
+          # 3. Delete the contact so the CRM doesn't accumulate canary noise.
+          #    HubSpot's DELETE archives the contact (soft-delete); permanent
+          #    GDPR-style deletion would require /gdpr-delete which we don't
+          #    need for synthetic data.
+          echo "Archiving contact $contact_id..."
+          curl -fsS -X DELETE \
+            -H "Authorization: Bearer $HUBSPOT_TOKEN" \
+            "https://api.hubapi.com/crm/v3/objects/contacts/${contact_id}"
+          # Disable the cleanup trap now that the explicit archive succeeded.
+          trap - EXIT
+          echo "Canary cleanup complete."

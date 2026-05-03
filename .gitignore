@@ -15,6 +15,7 @@ dist-ssr
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
+!.vscode/mcp.json
 .idea
 .DS_Store
 *.suo
@@ -22,3 +23,22 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Wrangler / Cloudflare Worker local secrets — never commit
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/
+
+# Frontend env files — only `.example` should be committed
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Playwright + playwright-bdd
+/test-results/
+/playwright-report/
+/playwright/.cache/
+.features-gen/
+/cucumber-report/
