@@ -18,10 +18,40 @@ export type ApiCall = {
   method: string;
   postData: string | null;
   contentType: string | null;
-  // Only populated in deployed mode where the request is allowed to reach the
-  // real /api/lead Pages Function (via `route.fetch` + `route.fulfill`). Local
-  // mode synthesizes a response via `route.fulfill` without ever calling the
-  // network, so there is no observed response body to record.
+  // Populated for the matching POST /api/lead request when the route
+  // handler successfully fulfills (local mode) or observes a real response
+  // (deployed mode). NOT populated for the negative-path steps:
+  //   - `the lead endpoint cannot be reached` aborts via `route.abort`
+  //     and never produces a response at all.
+  //   - `the lead endpoint returns HTTP 500` DOES fulfill a response
+  //     (`route.fulfill({ status: 500, ... })`), but its handler never
+  //     copies that fulfilled response onto the recorded `ApiCall`, so
+  //     the fields stay unset. Success-only assertions don't run on the
+  //     500 scenario anyway; if you add assertions around the 500 path
+  //     later, populate these fields from inside that step's handler.
+  // Treat these as optional everywhere except the `lead API response
+  // confirms a successful submission` Then step.
+  //
+  // Local mode (success): written synchronously alongside the request
+  //   inside the `route.fulfill` handler.
+  //
+  // Deployed mode (success): the route handler proxies the page's fetch
+  //   through `route.fetch({ headers })` (which forwards the X-Test-Mode
+  //   token without leaking it globally), buffers the response body in
+  //   Node, writes status/body onto the matching `ApiCall`, then forwards
+  //   the response to the page via `route.fulfill({ body: text })`. The
+  //   click step returns once the form's `fetch` promise resolves, but
+  //   the route handler's upstream `route.fetch` round-trip can still be
+  //   in flight at that point — assertions that read `responseStatus`/
+  //   `responseBody` MUST `expect.poll` until the handler finishes.
+  //   Earlier versions used `route.continue` + a `page.on('response')`
+  //   listener instead; that approach hung when the form only read
+  //   `res.ok`/`res.status` (never the body) because `response.json()`
+  //   in Node has nothing to consume. If you reintroduce a listener-
+  //   based capture, polling on the populated field is still the only
+  //   safe synchronization — `page.waitForResponse` resolves on the
+  //   response event but the listener that writes onto `ApiCall` runs
+  //   in a separate microtask.
   responseStatus?: number;
   responseBody?: unknown;
 };

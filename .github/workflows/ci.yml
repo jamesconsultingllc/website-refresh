@@ -6,9 +6,18 @@ name: CI / Deploy
 #     build (lint·typecheck·unit·sanity)
 #       └── e2e-local (mocked /api/lead)
 #             └── pr-preview (gated CF Pages preview, sticky comment with URL)
+#                 — runs for `feature/*` and `hotfix/*` heads only.
+#                 `release/*` is intentionally skipped because the `push`
+#                 trigger on the same SHA already produces a staging
+#                 deployment at the `release-<name>.<project>.pages.dev`
+#                 alias (see Branch → Pages env mapping below).
 #
 #   On PR closed (merged or not):
-#     pr-preview-cleanup (delete every CF deployment for the head branch)
+#     pr-preview-cleanup (delete every CF deployment for the head branch;
+#                         only for `feature/*` and `hotfix/*` heads —
+#                         `release/*` is excluded so closing a release PR
+#                         does NOT delete the staging deployment that
+#                         production promotes from)
 #
 #   On push (main / develop / release/**):
 #     build → e2e-local → resolve-env → deploy → e2e-deployed → rollback?
@@ -32,7 +41,16 @@ name: CI / Deploy
 #
 # Required GitHub environment variables (per env: dev/staging/prod):
 #   VITE_SITE_URL            — public site URL for that environment
-#   E2E_BASE_URL             — URL the deployed-E2E job hits (usually same as VITE_SITE_URL)
+#
+# Optional GitHub environment variables:
+#   E2E_BASE_URL             — Human-facing URL for that environment. NOT
+#                              consumed by this workflow (the deployed-E2E
+#                              job targets the deploy's unique URL to avoid
+#                              alias-propagation races). Required by the
+#                              separate canary workflow (canary.yml) on the
+#                              prod env; kept here for documentation and any
+#                              external tooling that wants a stable per-env
+#                              URL.
 #
 # Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN, E2E_TEST_MODE_TOKEN) are NOT managed
 # here — push manually:
@@ -196,14 +214,24 @@ jobs:
     # Only on PR open/sync/reopen, only from same-repo branches (forks have no
     # access to CLOUDFLARE_API_TOKEN), only for sanctioned head-branch prefixes
     # so we don't preview-deploy random branches by accident.
+    #
+    # `release/*` is deliberately EXCLUDED. Pushes to release branches go
+    # through the deploy → e2e-deployed → rollback chain on the `push`
+    # trigger, which produces a real staging deployment at the
+    # `release-<name>.<project>.pages.dev` alias (see the Branch → Pages
+    # env mapping in the file header). A separate per-PR preview would be
+    # redundant — reviewers validate against that alias, which is the exact
+    # build that promotes to production. `hotfix/*` is KEPT in the
+    # allowlist because there is no `push` trigger for `hotfix/**` (see
+    # `on.push.branches`), so the PR preview is the only pre-merge deploy
+    # reviewers can use to validate.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action != 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
       && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
+        startsWith(github.event.pull_request.head.ref, 'feature/')
+        || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
     needs: [build, e2e-local]
     runs-on: ubuntu-latest
@@ -324,14 +352,24 @@ jobs:
   # ---- PR preview cleanup (on PR close, merged or not) -------------------
   pr-preview-cleanup:
     name: Cleanup PR preview
+    # `release/*` is deliberately EXCLUDED from cleanup. Pushes to release
+    # branches deploy with `--branch=${{ github.ref_name }}` into Cloudflare
+    # Pages' preview environment (CF treats every non-production branch as
+    # preview). The cleanup step below filters by
+    # `deployment_trigger.metadata.branch == <PR head ref>`, so closing a
+    # release PR with `release/*` enabled here would delete the live
+    # staging deployment for that branch — the one production was about to
+    # promote from. That deploy must stay until the next push supersedes it
+    # or the branch is deleted. `hotfix/*` keeps cleanup because its only CF
+    # deployments come from the PR preview job (no `push` trigger covers
+    # `hotfix/**`), so closing the PR cleanly should remove them.
     if: >-
       github.event_name == 'pull_request'
       && github.event.action == 'closed'
       && github.event.pull_request.head.repo.full_name == github.repository
       && (
-        startsWith(github.event.pull_request.head.ref, 'feature/') ||
-        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-        startsWith(github.event.pull_request.head.ref, 'release/')
+        startsWith(github.event.pull_request.head.ref, 'feature/')
+        || startsWith(github.event.pull_request.head.ref, 'hotfix/')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -578,11 +616,11 @@ jobs:
     outputs:
       # `true` only when the Playwright run itself failed (i.e., the deployed
       # build is actually broken from the user's perspective). Pre-Playwright
-      # failures — missing vars.E2E_BASE_URL, empty wrangler-action
-      # deployment-url, alias propagation timeout in the probe step, etc. —
-      # leave this empty/false so we don't roll back a healthy new deployment
-      # over a CI configuration glitch. The rollback job keys off this output
-      # rather than `needs.e2e-deployed.result == 'failure'` for that reason.
+      # failures — empty wrangler-action deployment-url output, deployment URL
+      # not serving the new SHA within the probe budget, etc. — leave this
+      # empty/false so we don't roll back a healthy new deployment over a CI
+      # configuration glitch. The rollback job keys off this output rather
+      # than `needs.e2e-deployed.result == 'failure'` for that reason.
       playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
     steps:
       - uses: actions/checkout@v4
@@ -609,16 +647,33 @@ jobs:
         if: steps.pw-cache.outputs['cache-hit'] == 'true'
         run: npx playwright install-deps chromium
 
-      # Pages deployments take a moment to propagate to their alias. A 200 from
-      # the alias is not enough — the alias keeps serving the *previous*
-      # deployment until propagation completes, and the deployed E2E suite
-      # would silently validate the old build. We require the alias to serve
-      # /build-info.json with the current commit SHA before E2E runs. The
-      # deployment-specific URL is also probed to confirm the build is live.
-      - name: Wait for deployment + alias to serve current SHA
+      # Cloudflare Pages serves the new build at TWO URLs after a deploy:
+      #
+      #   1. A deployment-specific URL like `<short-sha>.<project>.pages.dev`
+      #      that is unique per deploy and starts serving the new build
+      #      almost immediately (typically within a couple of seconds).
+      #
+      #   2. A branch alias derived from the deploy's branch name (e.g.
+      #      `release-1-0-0.<project>.pages.dev` for `release/1.0.0`). The
+      #      alias is updated AFTER the deployment URL goes live and can
+      #      take longer to propagate; in pathological cases the alias
+      #      keeps serving the previous deployment indefinitely.
+      #
+      # The static `vars.E2E_BASE_URL` (e.g. `staging.<project>.pages.dev`)
+      # would only track the new build if a Cloudflare "Custom Branch
+      # Alias" mapped this branch onto it — we don't configure that, so
+      # the env var is effectively a stable human-facing URL, NOT a guarantee
+      # that this deploy is reachable there.
+      #
+      # We therefore run E2E against the deployment-specific URL: it's the
+      # only URL we KNOW is bound to `github.sha`, and it's available the
+      # moment wrangler-action finishes. This eliminates the alias-
+      # propagation race that otherwise blocks the release pipeline whenever
+      # CF takes more than the 90s probe budget to repoint the alias.
+      - name: Wait for deployment URL to serve current SHA
+        id: resolve-base-url
         env:
           DEPLOYMENT_URL: ${{ needs.deploy.outputs.new_deployment_url }}
-          ALIAS_URL: ${{ vars.E2E_BASE_URL }}
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -635,13 +690,6 @@ jobs:
             printf '%s' "$v"
           }
           DEPLOYMENT_URL="$(normalize_url "${DEPLOYMENT_URL:-}")"
-          ALIAS_URL="$(normalize_url "${ALIAS_URL:-}")"
-          # Empty check runs AFTER normalization so a whitespace-only value
-          # is treated the same as an unset one.
-          if [ -z "$ALIAS_URL" ]; then
-            echo "vars.E2E_BASE_URL is not set (or is whitespace-only) for this environment; cannot probe alias."
-            exit 1
-          fi
           if [ -z "$DEPLOYMENT_URL" ]; then
             # Defensive: wrangler-action is expected to emit deployment-url,
             # but if it doesn't (action regression, output rename, network
@@ -675,7 +723,9 @@ jobs:
             return 1
           }
           probe_sha "Deployment URL" "$DEPLOYMENT_URL"
-          probe_sha "Alias URL" "$ALIAS_URL"
+          # Expose the resolved URL to subsequent steps so Preflight and
+          # Playwright always test exactly the deployment we just verified.
+          echo "e2e_base_url=$DEPLOYMENT_URL" >> "$GITHUB_OUTPUT"
 
       # Split the deployed E2E into three steps so that ONLY the Playwright
       # `playwright test` exit code controls the rollback decision below.
@@ -685,7 +735,7 @@ jobs:
       # new deployment.
       - name: Preflight E2E base URL
         env:
-          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          E2E_BASE_URL: ${{ steps.resolve-base-url.outputs.e2e_base_url }}
         run: node scripts/check-e2e-base-url.mjs
 
       - name: Generate Playwright-BDD specs
@@ -695,7 +745,7 @@ jobs:
         id: playwright
         continue-on-error: true
         env:
-          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          E2E_BASE_URL: ${{ steps.resolve-base-url.outputs.e2e_base_url }}
           E2E_TEST_MODE_TOKEN: ${{ secrets.E2E_TEST_MODE_TOKEN }}
         run: npx playwright test --grep-invert @local-only
 

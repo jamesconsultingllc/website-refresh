@@ -28,7 +28,9 @@ const { Given, When, Then, Before } = createBdd(test);
 
 Before(async ({ page }) => {
   // Default: don't intercept anything. Each scenario opts in via a Given step.
-  await page.unrouteAll({ behavior: "wait" }).catch(() => undefined);
+  await page
+    .unrouteAll({ behavior: "wait" })
+    .catch((err) => console.warn("[e2e] unrouteAll failed in Before hook:", err));
 });
 
 Given("I am on the home page with the Contact section rendered", async ({ page }) => {
@@ -37,16 +39,26 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
-  // Always record the outbound request so contract assertions still work.
-  // In deployed mode we observe the live request and let it hit the real
-  // /api/lead function (with X-Test-Mode injected on this request only — not
-  // global, to avoid leaking the token to third-party origins). We also
-  // capture the response body so the test can assert the function actually
-  // took the test-mode short-circuit (`testMode: true`); without that
-  // assertion, a missing/mismatched E2E_TEST_MODE_TOKEN on the deployed env
-  // would silently route through to real HubSpot and pollute the CRM while
-  // the E2E suite still passes.
-  // In local mode we fulfill with a canned 200 response.
+  // Deployed mode: route handler proxies the page's fetch through
+  // `route.fetch` so the response body is buffered in Node BEFORE the
+  // page sees `setDone(true)`. The body is then forwarded via
+  // `route.fulfill({ body: text })`. This is necessary because the form
+  // (`src/pages/Index.tsx`) only reads `res.ok` / `res.status` and never
+  // touches the body — without an explicit Node-side buffer, a downstream
+  // `response.json()` (e.g. from a `page.on('response')` listener) hangs
+  // until the test ends, because the browser has nothing left to hand
+  // back. Page-closed errors during the upstream fetch / fulfill are
+  // swallowed: the page is gone anyway, and the missing
+  // `responseStatus` makes the Then assertion fail with the real cause
+  // visible in the warning log.
+  //
+  // The X-Test-Mode token is scoped to this URL pattern, so it never
+  // leaks to third-party origins (Google Fonts, HubSpot embeds, etc.).
+  // We still assert `testMode: true` in the response body so a missing
+  // or mismatched E2E_TEST_MODE_TOKEN on the deployed env can't
+  // silently route submissions through to real HubSpot.
+  //
+  // Local mode: `route.fulfill` with a canned 200 body. No real network.
   await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
     const call: ApiCall = {
@@ -59,14 +71,58 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
     if (useDeployed) {
       const headers = { ...req.headers() };
       if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
-      const response = await route.fetch({ headers });
-      call.responseStatus = response.status();
       try {
-        call.responseBody = await response.json();
-      } catch {
-        call.responseBody = undefined;
+        const upstream = await route.fetch({ headers });
+        const text = await upstream.text();
+        call.responseStatus = upstream.status();
+        try {
+          call.responseBody = JSON.parse(text);
+        } catch (err) {
+          // Deployed env returned a non-JSON body (e.g. Cloudflare
+          // challenge page on a wrong E2E_TEST_MODE_TOKEN). Surface the
+          // cause; the Then assertion will fail on `responseBody`.
+          console.warn(
+            `[e2e] /api/lead returned non-JSON status=${upstream.status()}:`,
+            err
+          );
+          call.responseBody = undefined;
+        }
+        // `upstream.text()` already decoded any compression. Strip
+        // headers that describe the on-the-wire encoding/length so the
+        // browser doesn't try to re-decompress the already-decoded body
+        // (would produce garbled UTF-8) or trip on a length mismatch.
+        const fulfillHeaders = { ...upstream.headers() };
+        delete fulfillHeaders["content-encoding"];
+        delete fulfillHeaders["content-length"];
+        delete fulfillHeaders["transfer-encoding"];
+        await route.fulfill({
+          status: upstream.status(),
+          headers: fulfillHeaders,
+          body: text,
+        });
+      } catch (err) {
+        // Match Playwright's teardown messages specifically (e.g.
+        // "Target page, context or browser has been closed", "Target
+        // closed") so an unrelated network "connection closed" error
+        // doesn't get silently swallowed and leave the test hanging.
+        if (err instanceof Error && /target.*closed/i.test(err.message)) {
+          console.warn(
+            `[e2e] /api/lead route dropped by page teardown: ${err.message}`
+          );
+          // Best-effort abort so Playwright doesn't stall on an
+          // unhandled route. If the page is genuinely gone the abort
+          // will throw too — swallow that secondary error. Also stamp
+          // a sentinel responseStatus so the eventual `expect.poll`
+          // failure (which still has to time out) reports a real
+          // value (`0` — teardown observed) instead of `undefined`,
+          // making "page closed mid-flight" easy to recognize in CI
+          // logs vs. "route handler never ran".
+          call.responseStatus = 0;
+          await route.abort("failed").catch(() => undefined);
+          return;
+        }
+        throw err;
       }
-      await route.fulfill({ response });
     } else {
       // Mirror what we fulfill so the response-assertion step can verify a
       // consistent shape in local mode too. Otherwise the assertion is
@@ -189,9 +245,28 @@ Then("the lead API response confirms a successful submission", async ({ apiCalls
   // through to real HubSpot, pollute the CRM, and still let the success UI
   // render. In local mode we mirror the canned mock body so the same
   // assertion shape works in both modes.
-  expect(apiCalls.length).toBeGreaterThan(0);
-  const last = apiCalls[apiCalls.length - 1];
-  expect(last.responseStatus).toBe(200);
+  //
+  // The `When` step ("press the Send message button") returns as soon as
+  // the click is dispatched — not when the page's fetch resolves. In
+  // deployed mode the route handler still has the upstream `route.fetch`
+  // round-trip in flight at this point, so `responseStatus` may not yet
+  // be set. `expect.poll` waits for the route handler to complete; in
+  // local mode it resolves on the first tick (mock fulfills synchronously).
+  await expect
+    .poll(
+      () => {
+        const last = apiCalls.at(-1);
+        if (!last) {
+          throw new Error(
+            "No lead API call was recorded — the route handler never fired. Check that the route was registered before the click and that the form submitted to /api/lead.",
+          );
+        }
+        return last.responseStatus;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(200);
+  const last = apiCalls.at(-1)!;
   if (useDeployed) {
     expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
   } else {
