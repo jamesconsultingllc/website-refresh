@@ -3,7 +3,7 @@
  *
  * Contact form behavior lives in Contact.test.tsx. These tests cover the
  * static marketing content: services list (including the new AI Customization
- * service), trust bar, and the testimonials carousel ported from the legacy
+ * service), trust bar, and the testimonials grid ported from the legacy
  * jc-ui-web site. They guard against:
  *
  *   - Silent removal of a service from SERVICE_KEYS
