@@ -109,6 +109,14 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
           console.warn(
             `[e2e] /api/lead route dropped by page teardown: ${err.message}`
           );
+          // Best-effort abort so Playwright doesn't stall on an
+          // unhandled route. If the page is genuinely gone the abort
+          // will throw too — swallow that secondary error. Also stamp
+          // a sentinel responseStatus so any concurrent `expect.poll`
+          // that's still racing fails fast on a real value rather than
+          // timing out on `undefined`.
+          call.responseStatus = 0;
+          await route.abort("failed").catch(() => undefined);
           return;
         }
         throw err;
