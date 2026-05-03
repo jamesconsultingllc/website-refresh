@@ -41,12 +41,16 @@ name: CI / Deploy
 #
 # Required GitHub environment variables (per env: dev/staging/prod):
 #   VITE_SITE_URL            — public site URL for that environment
-#   E2E_BASE_URL             — Human-facing URL for that environment.
-#                              No longer consumed by the deployed-E2E job
-#                              (which targets the deploy's unique URL to
-#                              avoid alias-propagation races); kept for
-#                              documentation/dashboards and any external
-#                              tooling that wants a stable per-env URL.
+#
+# Optional GitHub environment variables:
+#   E2E_BASE_URL             — Human-facing URL for that environment. NOT
+#                              consumed by this workflow (the deployed-E2E
+#                              job targets the deploy's unique URL to avoid
+#                              alias-propagation races). Required by the
+#                              separate canary workflow (canary.yml) on the
+#                              prod env; kept here for documentation and any
+#                              external tooling that wants a stable per-env
+#                              URL.
 #
 # Pages secrets (HUBSPOT_PRIVATE_APP_TOKEN, E2E_TEST_MODE_TOKEN) are NOT managed
 # here — push manually:
