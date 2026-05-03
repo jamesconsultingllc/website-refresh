@@ -39,17 +39,19 @@ export type ApiCall = {
   //   through `route.fetch({ headers })` (which forwards the X-Test-Mode
   //   token without leaking it globally), buffers the response body in
   //   Node, writes status/body onto the matching `ApiCall`, then forwards
-  //   the response to the page via `route.fulfill({ body: text })`. This
-  //   means by the time the form sees the response, status/body are
-  //   already recorded — assertions can read them synchronously. Earlier
-  //   versions used `route.continue` + a `page.on('response')` listener
-  //   instead; that approach hung when the form only read `res.ok`/
-  //   `res.status` (never the body) because `response.json()` in Node has
-  //   nothing to consume. If you reintroduce a listener-based capture,
-  //   poll on `responseStatus`/`responseBody` rather than relying on
-  //   `page.waitForResponse` — that resolves on the response event but
-  //   the listener that copies onto `ApiCall` runs in a separate
-  //   microtask, so reads can race the populator.
+  //   the response to the page via `route.fulfill({ body: text })`. The
+  //   click step returns once the form's `fetch` promise resolves, but
+  //   the route handler's upstream `route.fetch` round-trip can still be
+  //   in flight at that point — assertions that read `responseStatus`/
+  //   `responseBody` MUST `expect.poll` until the handler finishes.
+  //   Earlier versions used `route.continue` + a `page.on('response')`
+  //   listener instead; that approach hung when the form only read
+  //   `res.ok`/`res.status` (never the body) because `response.json()`
+  //   in Node has nothing to consume. If you reintroduce a listener-
+  //   based capture, polling on the populated field is still the only
+  //   safe synchronization — `page.waitForResponse` resolves on the
+  //   response event but the listener that writes onto `ApiCall` runs
+  //   in a separate microtask.
   responseStatus?: number;
   responseBody?: unknown;
 };
