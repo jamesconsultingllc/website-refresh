@@ -31,12 +31,18 @@ export default tseslint.config(
   // Generated shadcn/ui primitives — forwardRef wrappers whose accessible
   // content comes from props the linter can't statically see. Disable the
   // a11y "must have content" / empty-interface rules for these files.
+  // Also disable react-refresh because shadcn primitives intentionally
+  // co-locate component variants/constants (cva configs, context objects)
+  // with their components — splitting them into separate files just to
+  // satisfy fast-refresh would diverge from upstream shadcn templates and
+  // make future component upgrades a manual merge.
   {
     files: ["src/components/ui/**/*.{ts,tsx}"],
     rules: {
       "jsx-a11y/heading-has-content": "off",
       "jsx-a11y/anchor-has-content": "off",
       "@typescript-eslint/no-empty-object-type": "off",
+      "react-refresh/only-export-components": "off",
     },
   },
   // playwright-bdd requires destructuring on the first step arg, so `({}, ...)`

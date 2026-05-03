@@ -122,9 +122,9 @@ jobs:
       # dorny/test-reporter creates a check run with the Vitest results.
       checks: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
@@ -143,7 +143,7 @@ jobs:
 
       - name: Publish test report
         if: always()
-        uses: dorny/test-reporter@v1
+        uses: dorny/test-reporter@v3
         with:
           name: Vitest Results
           path: test-results/junit.xml
@@ -152,7 +152,7 @@ jobs:
 
       - name: Upload test results (JUnit XML)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vitest-junit
           path: test-results/junit.xml
@@ -172,9 +172,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
@@ -183,7 +183,7 @@ jobs:
         run: npm ci
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         id: pw-cache
         with:
           path: ~/.cache/ms-playwright
@@ -202,7 +202,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report-local
           path: playwright-report/
@@ -249,11 +249,11 @@ jobs:
       group: pages-preview-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
@@ -304,7 +304,7 @@ jobs:
       # Sticky comment: create on first run, update on every push so the PR
       # always shows one canonical preview comment instead of a wall of them.
       - name: Comment preview URL on PR
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PREVIEW_URL: ${{ steps.alias.outputs.url }}
           DEPLOY_URL: ${{ steps.deploy.outputs['deployment-url'] }}
@@ -433,7 +433,7 @@ jobs:
           echo "Deleted $TOTAL deployment(s) for branch '$BRANCH'."
 
       - name: Mark preview comment as torn down
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const marker = '<!-- pages-preview-comment -->';
@@ -518,9 +518,9 @@ jobs:
       new_deployment_url: ${{ steps.deploy.outputs['deployment-url'] }}
       previous_deployment_id: ${{ steps.prev.outputs.id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
@@ -623,9 +623,9 @@ jobs:
       # than `needs.e2e-deployed.result == 'failure'` for that reason.
       playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
@@ -633,7 +633,7 @@ jobs:
       - run: npm ci
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         id: pw-cache
         with:
           path: ~/.cache/ms-playwright
@@ -774,7 +774,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report-deployed
           # In deployed mode trace/video/screenshot are disabled in
