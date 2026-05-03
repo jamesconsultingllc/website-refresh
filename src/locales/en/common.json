@@ -5,6 +5,7 @@
     "logoAlt": "James Consulting logo",
     "services": "Services",
     "whyUs": "Why Choose Us",
+    "testimonials": "Testimonials",
     "contact": "Contact",
     "getQuote": "Get a quote"
   },
@@ -34,6 +35,10 @@
         "title": "Design & UX",
         "short": "Interfaces that are clean, accessible, and built around real users."
       },
+      "ai": {
+        "title": "AI Customization",
+        "short": "Custom Agent Skills built to the open agentskills.io standard — portable workflow knowledge any AI tool can load to automate your busywork."
+      },
       "strategy": {
         "title": "Strategy",
         "short": "Roadmaps and technical advisory to grow without the headaches."
@@ -49,6 +54,28 @@
       "documented": "Documented & maintainable code",
       "secureA11y": "Security & accessibility by default"
     }
+  },
+  "testimonials": {
+    "eyebrow": "What clients say",
+    "title": "Trusted by teams across industries.",
+    "items": {
+      "murray": {
+        "name": "Mark Murray",
+        "role": "Director of Technical Services and Systems Integration, Arlington ISD",
+        "quote": "We brought Rudy in to develop an API to connect to our online registration for the school district — a job that we weren't able to do in house. Not only was he professional to work with, he did an exceptional job in building a solution to meet our needs. And continued to let us bug him about it if we had questions after the job was done. Not only did he create the back end solution, but he provided an easy-to-use GUI for district staff to monitor and manage the system. We would definitely work with him in the future."
+      },
+      "james": {
+        "name": "Christine James",
+        "role": "Owner, Divine Generation Daycare",
+        "quote": "I was very delighted with the smoothness of the process of getting my website created. The process was painless and I'm very happy with the results."
+      },
+      "jesus": {
+        "name": "António Jesus",
+        "role": "Technical Project Manager & Senior Developer",
+        "quote": "When I met Rudy I thought he was just a regular Developer, only spoke when really needed, and worked as required. After a couple weeks I realized how skillful he was and how his continuous availability would be a major help in all the projects we worked together. If you have technical challenged work Rudy is the one to handle it. Thanks for the great experience."
+      }
+    },
+    "photoAlt": "{{name}} portrait"
   },
   "contact": {
     "eyebrow": "Get in touch",
