@@ -107,9 +107,10 @@ describe("Index page — testimonials", () => {
 describe("Index page — navigation", () => {
   it("nav exposes a Testimonials link pointing at #testimonials", () => {
     render(<Index />);
-    // The home page renders only one nav (no separate mobile menu), so there
-    // is exactly one "Testimonials" link. If a mobile menu is added later,
-    // this should switch to getAllByRole and assert the intended copy.
+    // The home page renders only one nav (no separate mobile menu), so
+    // there is exactly one "Testimonials" link. If a mobile menu is added
+    // later this test will fail with both anchors named in the message,
+    // signalling that the assertion needs to be scoped to a specific nav.
     const links = screen.getAllByRole("link", { name: /^testimonials$/i });
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAttribute("href", "#testimonials");
