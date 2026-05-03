@@ -16,7 +16,7 @@
  * fresh per test, so concurrent scenarios in the same worker (`fullyParallel: true`)
  * never share or race on the call log.
  */
-import { expect, type Response, type Route } from "@playwright/test";
+import { expect, type Route } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 import type { ApiCall } from "./fixtures";
@@ -39,27 +39,26 @@ Given("I am on the home page with the Contact section rendered", async ({ page }
 });
 
 Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
-  // Always record the outbound request so contract assertions still work.
+  // Deployed mode: route handler proxies the page's fetch through
+  // `route.fetch` so the response body is buffered in Node BEFORE the
+  // page sees `setDone(true)`. The body is then forwarded via
+  // `route.fulfill({ body: text })`. This is necessary because the form
+  // (`src/pages/Index.tsx`) only reads `res.ok` / `res.status` and never
+  // touches the body — without an explicit Node-side buffer, a downstream
+  // `response.json()` (e.g. from a `page.on('response')` listener) hangs
+  // until the test ends, because the browser has nothing left to hand
+  // back. Page-closed errors during the upstream fetch / fulfill are
+  // swallowed: the page is gone anyway, and the missing
+  // `responseStatus` makes the Then assertion fail with the real cause
+  // visible in the warning log.
   //
-  // Deployed mode (E2E_BASE_URL set):
-  //   - Route handler does header injection ONLY (`route.continue({ headers })`).
-  //     No `route.fetch` round-trip in the Node-side test runner. That round
-  //     trip created a race: the route handler stayed `await`ing on
-  //     `route.fetch` -> `response.json()` -> `route.fulfill`, while the page's
-  //     own fetch had already resolved (the form rendered the success state),
-  //     and Playwright tore down the route handler with
-  //     "Target page, context or browser has been closed". The handler is now
-  //     fire-and-forget from the page's perspective.
-  //   - Response capture moves to a `page.on('response')` listener (set up
-  //     below) so the browser-side request/response flow stays untouched.
-  //   - The X-Test-Mode token is scoped to this URL pattern, so it never
-  //     leaks to third-party origins (Google Fonts, HubSpot embeds, etc.).
-  //   - We still assert `testMode: true` in the response body so a missing or
-  //     mismatched E2E_TEST_MODE_TOKEN on the deployed env can't silently
-  //     route submissions through to real HubSpot.
+  // The X-Test-Mode token is scoped to this URL pattern, so it never
+  // leaks to third-party origins (Google Fonts, HubSpot embeds, etc.).
+  // We still assert `testMode: true` in the response body so a missing
+  // or mismatched E2E_TEST_MODE_TOKEN on the deployed env can't
+  // silently route submissions through to real HubSpot.
   //
-  // Local mode: unchanged — `route.fulfill` with a canned 200 body. No real
-  // network. Response is recorded synchronously alongside the request.
+  // Local mode: `route.fulfill` with a canned 200 body. No real network.
   await page.route("**/api/lead", async (route: Route) => {
     const req = route.request();
     const call: ApiCall = {
@@ -72,7 +71,36 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
     if (useDeployed) {
       const headers = { ...req.headers() };
       if (TEST_MODE_TOKEN) headers["x-test-mode"] = TEST_MODE_TOKEN;
-      await route.continue({ headers });
+      try {
+        const upstream = await route.fetch({ headers });
+        const text = await upstream.text();
+        call.responseStatus = upstream.status();
+        try {
+          call.responseBody = JSON.parse(text);
+        } catch (err) {
+          // Deployed env returned a non-JSON body (e.g. Cloudflare
+          // challenge page on a wrong E2E_TEST_MODE_TOKEN). Surface the
+          // cause; the Then assertion will fail on `responseBody`.
+          console.warn(
+            `[e2e] /api/lead returned non-JSON status=${upstream.status()}:`,
+            err
+          );
+          call.responseBody = undefined;
+        }
+        await route.fulfill({
+          status: upstream.status(),
+          headers: upstream.headers(),
+          body: text,
+        });
+      } catch (err) {
+        if (err instanceof Error && /closed/i.test(err.message)) {
+          // Page/context torn down mid-proxy. Drop the route — the
+          // missing `responseStatus` will make the Then assertion fail
+          // with a clear cause.
+          return;
+        }
+        throw err;
+      }
     } else {
       // Mirror what we fulfill so the response-assertion step can verify a
       // consistent shape in local mode too. Otherwise the assertion is
@@ -87,59 +115,6 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       });
     }
   });
-
-  if (useDeployed) {
-    // Pair response → recorded apiCall by scanning for the most recent
-    // unmatched POST to /api/lead. The load-bearing assumption is that
-    // each scenario submits the contact form exactly once, so "last
-    // unmatched" is unambiguous; if that ever changes (e.g. a scenario
-    // submits twice), this strategy needs revisiting.
-    //
-    // We can't pair by Playwright Request-object identity here: when
-    // `route.continue({ headers })` rewrites headers, Playwright can
-    // surface a different Request reference to the response listener
-    // than the one observed inside the route handler, so a WeakMap
-    // keyed on the Request silently misses and `responseStatus` stays
-    // undefined.
-    //
-    // Body buffering happens here, against the resource cache, while
-    // the page is still alive — the polling assertion in the matching
-    // Then step keeps the test (and therefore the page) open until
-    // this completes.
-    page.on("response", async (response: Response) => {
-      const req = response.request();
-      if (req.method() !== "POST" || !response.url().endsWith("/api/lead")) {
-        return;
-      }
-      const match = [...apiCalls]
-        .reverse()
-        .find((c) => c.method === "POST" && c.responseStatus === undefined);
-      if (!match) {
-        // Either we never recorded this request (unrelated /api/lead
-        // from some other route handler) or the response listener
-        // already populated every recorded call (defensive against
-        // duplicate response events on redirects).
-        return;
-      }
-      // If the deployed env returns an HTML error page (e.g. wrong
-      // E2E_TEST_MODE_TOKEN, Cloudflare challenge), `response.json()`
-      // throws here. We log loudly so CI surfaces the actual cause
-      // instead of a bare `Received: undefined` from the polling
-      // assertion downstream.
-      let body: unknown;
-      try {
-        body = await response.json();
-      } catch (err) {
-        console.warn(
-          `[e2e] response.json() failed for ${response.url()} status=${response.status()}:`,
-          err
-        );
-        body = undefined;
-      }
-      match.responseStatus = response.status();
-      match.responseBody = body;
-    });
-  }
 });
 
 Given("the lead endpoint cannot be reached", async ({ page, apiCalls }) => {
@@ -249,15 +224,13 @@ Then("the lead API response confirms a successful submission", async ({ apiCalls
   // render. In local mode we mirror the canned mock body so the same
   // assertion shape works in both modes.
   //
-  // In deployed mode the response is populated asynchronously by the
-  // `page.on('response')` listener registered in the matching Given step, so
-  // we poll until the last apiCall has `responseStatus` set rather than
-  // reading it once and racing the listener. `expect.poll` keeps the test
-  // body — and therefore the page — alive until the body has been buffered.
-  await expect
-    .poll(() => apiCalls.at(-1)?.responseStatus, { timeout: 5_000 })
-    .toBe(200);
+  // `responseStatus` and `responseBody` are populated synchronously by the
+  // route handler in the matching Given step (in deployed mode via
+  // `route.fetch` + `route.fulfill`, in local mode via the canned mock),
+  // so by the time this Then step runs — i.e. after the page's own fetch
+  // resolves — both fields are already set. No polling needed.
   const last = apiCalls.at(-1)!;
+  expect(last.responseStatus).toBe(200);
   if (useDeployed) {
     expect(last.responseBody).toEqual(expect.objectContaining({ ok: true, testMode: true }));
   } else {
