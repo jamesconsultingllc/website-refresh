@@ -202,7 +202,7 @@ const Testimonials = () => {
               <figure className="h-full flex flex-col gap-4 p-6 rounded-xl bg-background border border-border">
                 <div className="flex items-center gap-1" aria-hidden="true">
                   {[1, 2, 3, 4, 5].map((n) => (
-                    <Star key={n} className="size-4 fill-amber-400 text-amber-400" />
+                    <Star key={n} aria-hidden="true" className="size-4 fill-amber-400 text-amber-400" />
                   ))}
                 </div>
                 <blockquote className="text-sm text-foreground/90 leading-relaxed flex-1">
