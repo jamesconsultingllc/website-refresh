@@ -253,7 +253,18 @@ Then("the lead API response confirms a successful submission", async ({ apiCalls
   // be set. `expect.poll` waits for the route handler to complete; in
   // local mode it resolves on the first tick (mock fulfills synchronously).
   await expect
-    .poll(() => apiCalls.at(-1)?.responseStatus, { timeout: 5_000 })
+    .poll(
+      () => {
+        const last = apiCalls.at(-1);
+        if (!last) {
+          throw new Error(
+            "No lead API call was recorded — the route handler never fired. Check that the route was registered before the click and that the form submitted to /api/lead.",
+          );
+        }
+        return last.responseStatus;
+      },
+      { timeout: 5_000 },
+    )
     .toBe(200);
   const last = apiCalls.at(-1)!;
   if (useDeployed) {
