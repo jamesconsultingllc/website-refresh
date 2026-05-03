@@ -112,9 +112,11 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
           // Best-effort abort so Playwright doesn't stall on an
           // unhandled route. If the page is genuinely gone the abort
           // will throw too — swallow that secondary error. Also stamp
-          // a sentinel responseStatus so any concurrent `expect.poll`
-          // that's still racing fails fast on a real value rather than
-          // timing out on `undefined`.
+          // a sentinel responseStatus so the eventual `expect.poll`
+          // failure (which still has to time out) reports a real
+          // value (`0` — teardown observed) instead of `undefined`,
+          // making "page closed mid-flight" easy to recognize in CI
+          // logs vs. "route handler never ran".
           call.responseStatus = 0;
           await route.abort("failed").catch(() => undefined);
           return;
