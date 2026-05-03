@@ -288,7 +288,7 @@ Never commit directly to `main` or `develop`. Never start a feature off `main`.
 - Deployments are immutable. New pushes create new deployments; old ones can be deleted via `wrangler pages deployment delete <id> --project-name=jc-website -f`.
 - Secrets bind at deploy time, not request time. After pushing a new secret to Preview/Production, **redeploy** for it to take effect.
 
-#### Per-PR preview lifecycle (`.github/workflows/pages-preview.yml`)
+#### Per-PR preview lifecycle (`.github/workflows/ci.yml`)
 
 - PRs from `feature/*` or `hotfix/*` heads (same-repo only — fork PRs are skipped because they can't access `CLOUDFLARE_API_TOKEN`) get an automatic preview deploy on `opened`/`synchronize`/`reopened`. The workflow comments (and updates) a sticky URL on the PR. `release/*` PRs are intentionally **excluded** from per-PR preview because the `push` trigger on the same SHA already deploys to the `release-<name>.<project>.pages.dev` staging alias — reviewers validate against that.
 - The build runs with `VITE_SITE_URL=https://<sanitized-branch>.<project>.pages.dev` and `VITE_ROBOTS=noindex, nofollow` so the preview never gets indexed.

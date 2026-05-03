@@ -35,20 +35,23 @@ export type ApiCall = {
   // Local mode (success): written synchronously alongside the request
   //   inside the `route.fulfill` handler.
   //
-  // Deployed mode (success): written asynchronously by a
-  //   `page.on('response')` listener (see `the lead endpoint will return
-  //   ok` step). The route handler itself only injects the X-Test-Mode
-  //   header via `route.continue` and returns immediately, leaving the
-  //   request/response flow entirely browser-side. Assertions that depend
-  //   on these fields MUST poll until the listener fires (`expect.poll`
-  //   on the recorded `responseStatus`/`responseBody`). Note that
-  //   `page.waitForResponse` is NOT a substitute: it resolves on the
-  //   network response event, but the listener that copies status/body
-  //   onto the matching `ApiCall` runs in a separate microtask AFTER
-  //   `response.json()` resolves, so reading the call immediately after
-  //   `waitForResponse` resolves will still race against the populator.
-  //   Polling on the field itself is the only synchronization that
-  //   actually waits for the data the assertion reads.
+  // Deployed mode (success): the route handler proxies the page's fetch
+  //   through `route.fetch({ headers })` (which forwards the X-Test-Mode
+  //   token without leaking it globally), buffers the response body in
+  //   Node, writes status/body onto the matching `ApiCall`, then forwards
+  //   the response to the page via `route.fulfill({ body: text })`. The
+  //   click step returns once the form's `fetch` promise resolves, but
+  //   the route handler's upstream `route.fetch` round-trip can still be
+  //   in flight at that point — assertions that read `responseStatus`/
+  //   `responseBody` MUST `expect.poll` until the handler finishes.
+  //   Earlier versions used `route.continue` + a `page.on('response')`
+  //   listener instead; that approach hung when the form only read
+  //   `res.ok`/`res.status` (never the body) because `response.json()`
+  //   in Node has nothing to consume. If you reintroduce a listener-
+  //   based capture, polling on the populated field is still the only
+  //   safe synchronization — `page.waitForResponse` resolves on the
+  //   response event but the listener that writes onto `ApiCall` runs
+  //   in a separate microtask.
   responseStatus?: number;
   responseBody?: unknown;
 };

@@ -1,7 +1,7 @@
 import { useState, cloneElement, isValidElement } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { z } from "zod";
-import { Shield, Code2, Layout, TrendingUp, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
+import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,21 +9,36 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
 import logo from "@/assets/jc-logo.png";
+import markMurrayPhoto from "@/assets/testimonials/mark_murray.jpg";
+import christineJamesPhoto from "@/assets/testimonials/christine_james.jpg";
+import antonioJesusPhoto from "@/assets/testimonials/antonio_jesus.jpg";
 
 // Same-origin Pages Function endpoint. POST /api/lead.
 const WORKER_URL = "/api/lead";
 
 // Translation keys for service cards. The `i18n-key` constants are referenced
 // in src/locales/en/common.json under services.items.<key>.{title,short}.
-const SERVICE_KEYS = ["custom", "security", "design", "strategy"] as const;
+const SERVICE_KEYS = ["custom", "integrations", "security", "design", "ai", "strategy"] as const;
 const SERVICE_ICONS: Record<(typeof SERVICE_KEYS)[number], LucideIcon> = {
   custom: Code2,
+  integrations: Workflow,
   security: Shield,
   design: Layout,
+  ai: Sparkles,
   strategy: TrendingUp,
 };
 
 const TRUST_POINT_KEYS = ["ownerLed", "fixedScope", "documented", "secureA11y"] as const;
+
+// Testimonial photos paired with i18n keys. Photos are imported (not
+// referenced as runtime URL strings) so Vite fingerprints them for cache-
+// busting and so a missing asset is a build-time error.
+const TESTIMONIAL_KEYS = ["murray", "james", "jesus"] as const;
+const TESTIMONIAL_PHOTOS: Record<(typeof TESTIMONIAL_KEYS)[number], string> = {
+  murray: markMurrayPhoto,
+  james: christineJamesPhoto,
+  jesus: antonioJesusPhoto,
+};
 
 const Index = () => {
   const { t } = useTranslation();
@@ -40,6 +55,7 @@ const Index = () => {
         <Hero />
         <Services />
         <TrustBar />
+        <Testimonials />
         <Contact />
       </main>
       <Footer />
@@ -59,6 +75,7 @@ const Nav = () => {
         <nav className="hidden md:flex items-center gap-8 text-sm text-muted-foreground">
           <a href="#services" className="hover:text-foreground transition-colors">{t("nav.services")}</a>
           <a href="#trust" className="hover:text-foreground transition-colors">{t("nav.whyUs")}</a>
+          <a href="#testimonials" className="hover:text-foreground transition-colors">{t("nav.testimonials")}</a>
           <a href="#contact" className="hover:text-foreground transition-colors">{t("nav.contact")}</a>
           <Button asChild size="sm" className="rounded-full bg-foreground text-background hover:bg-foreground/85">
             <a href="#contact">{t("nav.getQuote")}</a>
@@ -115,7 +132,7 @@ const Services = () => {
         <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground mb-2">{t("services.eyebrow")}</p>
         <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">{t("services.title")}</h2>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {SERVICE_KEYS.map((key) => {
           const Icon = SERVICE_ICONS[key];
           return (
@@ -161,6 +178,57 @@ const TrustBar = () => {
           ))}
         </ul>
       </div>
+    </section>
+  );
+};
+
+const Testimonials = () => {
+  const { t } = useTranslation();
+  return (
+    <section id="testimonials" className="px-6 py-20 max-w-6xl mx-auto">
+      <div className="mb-12">
+        <p className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
+          {t("testimonials.eyebrow")}
+        </p>
+        <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">
+          {t("testimonials.title")}
+        </h2>
+      </div>
+      <ul className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {TESTIMONIAL_KEYS.map((key) => {
+          const name = t(`testimonials.items.${key}.name`);
+          return (
+            <li key={key}>
+              <figure className="h-full flex flex-col gap-4 p-6 rounded-xl bg-background border border-border">
+                <div className="flex items-center gap-1" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Star key={n} aria-hidden="true" className="size-4 fill-amber-400 text-amber-400" />
+                  ))}
+                </div>
+                <blockquote className="text-sm text-foreground/90 leading-relaxed flex-1">
+                  <p>{t(`testimonials.items.${key}.quote`)}</p>
+                </blockquote>
+                <figcaption className="flex items-center gap-3 pt-4 border-t border-border">
+                  <img
+                    src={TESTIMONIAL_PHOTOS[key]}
+                    alt={t("testimonials.photoAlt", { name })}
+                    loading="lazy"
+                    width={48}
+                    height={48}
+                    className="size-12 rounded-full object-cover"
+                  />
+                  <div>
+                    <p className="text-sm font-semibold">{name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t(`testimonials.items.${key}.role`)}
+                    </p>
+                  </div>
+                </figcaption>
+              </figure>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 };
