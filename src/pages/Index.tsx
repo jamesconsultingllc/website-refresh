@@ -1,7 +1,7 @@
 import { useState, cloneElement, isValidElement } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { z } from "zod";
-import { Shield, Code2, Layout, TrendingUp, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
+import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,9 +18,10 @@ const WORKER_URL = "/api/lead";
 
 // Translation keys for service cards. The `i18n-key` constants are referenced
 // in src/locales/en/common.json under services.items.<key>.{title,short}.
-const SERVICE_KEYS = ["custom", "security", "design", "ai", "strategy"] as const;
+const SERVICE_KEYS = ["custom", "integrations", "security", "design", "ai", "strategy"] as const;
 const SERVICE_ICONS: Record<(typeof SERVICE_KEYS)[number], LucideIcon> = {
   custom: Code2,
+  integrations: Workflow,
   security: Shield,
   design: Layout,
   ai: Sparkles,
@@ -131,7 +132,7 @@ const Services = () => {
         <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground mb-2">{t("services.eyebrow")}</p>
         <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">{t("services.title")}</h2>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {SERVICE_KEYS.map((key) => {
           const Icon = SERVICE_ICONS[key];
           return (

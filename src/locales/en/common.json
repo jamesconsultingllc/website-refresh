@@ -27,6 +27,10 @@
         "title": "Custom Software",
         "short": "Web apps, APIs, and integrations engineered from concept to deployment."
       },
+      "integrations": {
+        "title": "Integrations",
+        "short": "CRM, payments, and the API plumbing that ties your stack together."
+      },
       "security": {
         "title": "Security & Audits",
         "short": "OWASP-hardened code reviews, pen-testing, and remediation guidance."
@@ -37,7 +41,7 @@
       },
       "ai": {
         "title": "AI Customization",
-        "short": "Custom Agent Skills built to the open agentskills.io standard — portable workflow knowledge any AI tool can load to automate your busywork."
+        "short": "Standards-based agent skills that automate the busywork in any AI tool."
       },
       "strategy": {
         "title": "Strategy",

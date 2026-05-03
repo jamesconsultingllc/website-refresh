@@ -24,7 +24,7 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 describe("Index page — services", () => {
-  it("renders all five service cards in expected order", () => {
+  it("renders all six service cards in expected order", () => {
     render(<Index />);
     const section = document.querySelector("#services");
     expect(section).not.toBeNull();
@@ -32,6 +32,7 @@ describe("Index page — services", () => {
     const titles = headings.map((h) => h.textContent?.trim());
     expect(titles).toEqual([
       "Custom Software",
+      "Integrations",
       "Security & Audits",
       "Design & UX",
       "AI Customization",
@@ -39,12 +40,12 @@ describe("Index page — services", () => {
     ]);
   });
 
-  it("AI Customization card mentions the open agentskills.io standard", () => {
+  it("AI Customization card describes its standards-based positioning", () => {
     render(<Index />);
     const heading = screen.getByRole("heading", { level: 3, name: /ai customization/i });
-    const card = heading.closest("li") ?? heading.parentElement;
+    const card = heading.closest("article") ?? heading.parentElement;
     expect(card).not.toBeNull();
-    expect((card as HTMLElement).textContent).toMatch(/agentskills\.io/i);
+    expect((card as HTMLElement).textContent).toMatch(/standards-based/i);
   });
 });
 
