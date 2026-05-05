@@ -19,6 +19,7 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p functions/tsconfig.json --noEmit",
     "test:e2e": "bddgen && playwright test",
     "test:e2e:deployed": "node scripts/check-e2e-base-url.mjs && bddgen && playwright test --grep-invert @local-only",
+    "test:e2e:canary": "CANARY_MODE=1 bddgen && CANARY_MODE=1 playwright test",
     "test:e2e:ui": "bddgen && playwright test --ui",
     "pages:deploy": "wrangler pages deploy dist --project-name=jc-website",
     "pages:secret:preview": "wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website --env=preview",
