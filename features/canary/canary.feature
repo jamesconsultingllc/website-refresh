@@ -9,5 +9,5 @@ Feature: Live HubSpot canary
     When I fill in the Contact form with synthetic canary data
     And I press the Send message button
     Then the form shows a success confirmation
-    And the lead API response contains a HubSpot contact id
+    And the lead API responded with HTTP 200
     And the contact exists in HubSpot with the canary email

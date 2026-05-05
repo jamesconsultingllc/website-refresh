@@ -93,9 +93,11 @@ When(
 );
 
 When("I press the Send message button", async ({ page, canary }) => {
-  // Capture /api/lead response synchronously around the click — page.on
-  // listeners run async and can race the next step's assertions, leaving
-  // canary.responseBody empty even after a successful submission.
+  // Capture the /api/lead status synchronously around the click. We do NOT
+  // read response.text() — the form's fetch only reads res.ok/res.status, so
+  // the body stream is never consumed by the browser and Playwright's
+  // response.text() hangs until the test times out. We assert the contact
+  // exists by querying HubSpot directly with the unique canary email.
   const responsePromise = page.waitForResponse(
     (res) =>
       /\/api\/lead(?:\?.*)?$/.test(res.url()) &&
@@ -105,22 +107,6 @@ When("I press the Send message button", async ({ page, canary }) => {
   await page.getByRole("button", { name: /send message/i }).click();
   const response = await responsePromise;
   canary.responseStatus = response.status();
-  try {
-    const text = await response.text();
-    try {
-      canary.responseBody = JSON.parse(text);
-      const id = (canary.responseBody as { id?: unknown })?.id;
-      if (typeof id === "string" && id.length > 0) {
-        canary.contactId = id;
-      }
-    } catch {
-      canary.responseBody = text.slice(0, 400);
-    }
-  } catch (err) {
-    console.warn(
-      `[canary] failed to read /api/lead body: ${(err as Error).message}`,
-    );
-  }
 });
 
 Then("the form shows a success confirmation", async ({ page, canary }) => {
@@ -147,42 +133,56 @@ Then("the form shows a success confirmation", async ({ page, canary }) => {
   }
 });
 
-Then(
-  "the lead API response contains a HubSpot contact id",
-  async ({ canary }) => {
-    // The success-confirmation step already waited for the form's fetch
-    // to resolve, so the route handler should have populated the response.
-    // expect.poll guards against any residual scheduling skew.
-    await expect
-      .poll(() => canary.responseStatus, { timeout: 5_000 })
-      .toBe(200);
-    expect(canary.responseBody).toEqual(
-      expect.objectContaining({ ok: true }),
-    );
-    // The canary deliberately does NOT send X-Test-Mode, so the function
-    // must not return testMode:true — that would silently mean we hit the
-    // short-circuit instead of HubSpot.
-    expect(
-      (canary.responseBody as { testMode?: boolean })?.testMode,
-    ).not.toBe(true);
-    expect(canary.contactId).toBeTruthy();
-  },
-);
+Then("the lead API responded with HTTP 200", async ({ canary }) => {
+  await expect
+    .poll(() => canary.responseStatus, { timeout: 5_000 })
+    .toBe(200);
+});
 
 Then(
   "the contact exists in HubSpot with the canary email",
   async ({ canary }: { canary: CanaryState }) => {
-    expect(canary.contactId).toBeTruthy();
-    const res = await fetch(
-      `https://api.hubapi.com/crm/v3/objects/contacts/${encodeURIComponent(canary.contactId!)}`,
-      { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN!}` } },
+    expect(canary.email).toBeTruthy();
+    // Search by email instead of trusting a contact id from the response
+    // body — we never read the body. Each canary run uses a unique email
+    // (run id + attempt + timestamp) so this lookup can't false-positive on
+    // a stale contact from a prior run.
+    const searchRes = await fetch(
+      "https://api.hubapi.com/crm/v3/objects/contacts/search",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${HUBSPOT_TOKEN!}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          filterGroups: [
+            {
+              filters: [
+                {
+                  propertyName: "email",
+                  operator: "EQ",
+                  value: canary.email!.toLowerCase(),
+                },
+              ],
+            },
+          ],
+          properties: ["email"],
+          limit: 1,
+        }),
+      },
     );
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as {
-      properties?: { email?: string };
+    expect(searchRes.status).toBe(200);
+    const searchJson = (await searchRes.json()) as {
+      total?: number;
+      results?: { id?: string; properties?: { email?: string } }[];
     };
-    expect(json.properties?.email?.toLowerCase()).toBe(
+    expect(searchJson.total).toBeGreaterThanOrEqual(1);
+    const found = searchJson.results?.[0];
+    expect(found?.properties?.email?.toLowerCase()).toBe(
       canary.email!.toLowerCase(),
     );
+    // Stash the id so the fixture teardown archives the right contact.
+    if (found?.id) canary.contactId = found.id;
   },
 );
