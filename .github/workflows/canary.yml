@@ -57,6 +57,13 @@ jobs:
         env:
           BASE_URL: ${{ vars.E2E_BASE_URL }}
           HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
+          # Shared secret matching a Cloudflare WAF "Skip" custom rule scoped to
+          # POST /api/lead. The runner's Azure-hosted IPs trip Cloudflare's Bot
+          # Fight Mode/Managed Rules at the edge, returning 403 before the
+          # request reaches the Pages function. The skip rule lets requests
+          # through only when this header matches, so production WAF coverage
+          # for real visitors is preserved.
+          CANARY_BYPASS_TOKEN: ${{ secrets.CANARY_BYPASS_TOKEN }}
           DOMAIN: ${{ vars.CANARY_EMAIL_DOMAIN || 'canary.jamesconsulting.test' }}
           RUN_ID: ${{ github.run_id }}
           # github.run_id is stable across re-runs of the same workflow run,
@@ -89,11 +96,19 @@ jobs:
             echo "secrets.HUBSPOT_PRIVATE_APP_TOKEN is not set on the prod environment; cannot verify round-trip." >&2
             exit 1
           fi
+          if [ -z "${CANARY_BYPASS_TOKEN:-}" ]; then
+            echo "secrets.CANARY_BYPASS_TOKEN is not set on the prod environment; the canary cannot bypass Cloudflare WAF." >&2
+            exit 1
+          fi
 
           email="canary+${RUN_ID}-${RUN_ATTEMPT}@${DOMAIN}"
           echo "Canary email: $email"
 
           # 1. Submit the lead through the public endpoint (no test-mode header).
+          #    The X-Canary-Auth header pairs with a Cloudflare WAF custom rule
+          #    that skips Bot Fight Mode + Managed Rules for POST /api/lead when
+          #    the value matches. Without it, GH Actions runner IPs are blocked
+          #    at the edge with a generic 403 before the function runs.
           payload=$(jq -n \
             --arg fn "Canary" \
             --arg ln "Bot" \
@@ -103,6 +118,7 @@ jobs:
 
           submit=$(curl -fsS -X POST "$BASE_URL/api/lead" \
             -H "Content-Type: application/json" \
+            -H "X-Canary-Auth: ${CANARY_BYPASS_TOKEN}" \
             -d "$payload")
           echo "Submit response: $submit"
 
