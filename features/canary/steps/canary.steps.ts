@@ -54,33 +54,6 @@ Before(async ({ context, canary, page }) => {
   page.on("pageerror", (err) => {
     console.log(`[canary][pageerror] ${err.message}`);
   });
-  // Capture the /api/lead response body without going through route.fetch —
-  // route.fetch reissues the request from Node (Playwright UA), which fails
-  // Cloudflare Bot Fight Mode heuristics on the GH runner ASN. route.continue
-  // keeps the request on the browser's network stack so it carries the real
-  // Chrome UA and TLS fingerprint that BFM scores against.
-  page.on("response", async (response) => {
-    const url = response.url();
-    if (!/\/api\/lead(?:\?.*)?$/.test(url)) return;
-    if (response.request().method() !== "POST") return;
-    canary.responseStatus = response.status();
-    try {
-      const text = await response.text();
-      try {
-        canary.responseBody = JSON.parse(text);
-        const id = (canary.responseBody as { id?: unknown })?.id;
-        if (typeof id === "string" && id.length > 0) {
-          canary.contactId = id;
-        }
-      } catch {
-        canary.responseBody = text.slice(0, 400);
-      }
-    } catch (err) {
-      console.warn(
-        `[canary] could not read /api/lead body: ${(err as Error).message}`,
-      );
-    }
-  });
   // Inject the WAF-skip header on EVERY same-origin request via route.continue
   // (browser-side). This preserves the browser's UA/TLS fingerprint, so the
   // request also passes BFM heuristics — the WAF skip rule alone isn't enough
@@ -119,8 +92,35 @@ When(
   },
 );
 
-When("I press the Send message button", async ({ page }) => {
+When("I press the Send message button", async ({ page, canary }) => {
+  // Capture /api/lead response synchronously around the click — page.on
+  // listeners run async and can race the next step's assertions, leaving
+  // canary.responseBody empty even after a successful submission.
+  const responsePromise = page.waitForResponse(
+    (res) =>
+      /\/api\/lead(?:\?.*)?$/.test(res.url()) &&
+      res.request().method() === "POST",
+    { timeout: 20_000 },
+  );
   await page.getByRole("button", { name: /send message/i }).click();
+  const response = await responsePromise;
+  canary.responseStatus = response.status();
+  try {
+    const text = await response.text();
+    try {
+      canary.responseBody = JSON.parse(text);
+      const id = (canary.responseBody as { id?: unknown })?.id;
+      if (typeof id === "string" && id.length > 0) {
+        canary.contactId = id;
+      }
+    } catch {
+      canary.responseBody = text.slice(0, 400);
+    }
+  } catch (err) {
+    console.warn(
+      `[canary] failed to read /api/lead body: ${(err as Error).message}`,
+    );
+  }
 });
 
 Then("the form shows a success confirmation", async ({ page, canary }) => {
