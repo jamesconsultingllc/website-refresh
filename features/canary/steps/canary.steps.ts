@@ -143,46 +143,68 @@ Then(
   "the contact exists in HubSpot with the canary email",
   async ({ canary }: { canary: CanaryState }) => {
     expect(canary.email).toBeTruthy();
-    // Search by email instead of trusting a contact id from the response
-    // body — we never read the body. Each canary run uses a unique email
-    // (run id + attempt + timestamp) so this lookup can't false-positive on
-    // a stale contact from a prior run.
-    const searchRes = await fetch(
-      "https://api.hubapi.com/crm/v3/objects/contacts/search",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${HUBSPOT_TOKEN!}`,
-          "Content-Type": "application/json",
+    // HubSpot's search index has 1–10s eventual consistency for newly created
+    // contacts. Poll a few times before failing so a slow index doesn't false-
+    // alarm the canary. Each canary run uses a unique email (run id + attempt
+    // + timestamp) so this lookup can't false-positive on a stale contact.
+    let lastStatus = 0;
+    let lastBody = "";
+    let found: { id?: string; properties?: { email?: string } } | undefined;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const searchRes = await fetch(
+        "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${HUBSPOT_TOKEN!}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            filterGroups: [
+              {
+                filters: [
+                  {
+                    propertyName: "email",
+                    operator: "EQ",
+                    value: canary.email!.toLowerCase(),
+                  },
+                ],
+              },
+            ],
+            properties: ["email"],
+            limit: 1,
+          }),
         },
-        body: JSON.stringify({
-          filterGroups: [
-            {
-              filters: [
-                {
-                  propertyName: "email",
-                  operator: "EQ",
-                  value: canary.email!.toLowerCase(),
-                },
-              ],
-            },
-          ],
-          properties: ["email"],
-          limit: 1,
-        }),
-      },
-    );
-    expect(searchRes.status).toBe(200);
-    const searchJson = (await searchRes.json()) as {
-      total?: number;
-      results?: { id?: string; properties?: { email?: string } }[];
-    };
-    expect(searchJson.total).toBeGreaterThanOrEqual(1);
-    const found = searchJson.results?.[0];
+      );
+      lastStatus = searchRes.status;
+      const text = await searchRes.text();
+      lastBody = text.slice(0, 400);
+      if (searchRes.status === 200) {
+        const json = JSON.parse(text) as {
+          total?: number;
+          results?: { id?: string; properties?: { email?: string } }[];
+        };
+        if ((json.total ?? 0) >= 1 && json.results?.[0]) {
+          found = json.results[0];
+          break;
+        }
+      }
+      console.log(
+        `[canary] HubSpot search attempt ${attempt + 1} status=${lastStatus} bodySnippet=${lastBody}`,
+      );
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+    expect(
+      lastStatus,
+      `HubSpot search returned ${lastStatus}: ${lastBody}`,
+    ).toBe(200);
+    expect(
+      found,
+      `HubSpot did not return a contact for ${canary.email} after retries; last body: ${lastBody}`,
+    ).toBeTruthy();
     expect(found?.properties?.email?.toLowerCase()).toBe(
       canary.email!.toLowerCase(),
     );
-    // Stash the id so the fixture teardown archives the right contact.
     if (found?.id) canary.contactId = found.id;
   },
 );
