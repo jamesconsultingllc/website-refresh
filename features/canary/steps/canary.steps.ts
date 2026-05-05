@@ -45,7 +45,15 @@ if (!HUBSPOT_TOKEN) {
 // assets, and the form's POST. Third-party origins fall through unmodified.
 const SAME_ORIGIN_HOST = /^https?:\/\/(?:[^/]*\.)?jamesconsulting\.biz\//;
 
-Before(async ({ context, canary }) => {
+Before(async ({ context, canary, page }) => {
+  page.on("console", (msg) => {
+    if (msg.type() === "error" || msg.type() === "warning") {
+      console.log(`[canary][page-${msg.type()}] ${msg.text()}`);
+    }
+  });
+  page.on("pageerror", (err) => {
+    console.log(`[canary][pageerror] ${err.message}`);
+  });
   await context.route(SAME_ORIGIN_HOST, async (route: Route) => {
     const req = route.request();
     const headers = { ...req.headers(), "x-canary-auth": CANARY_TOKEN! };
@@ -132,10 +140,28 @@ When("I press the Send message button", async ({ page }) => {
   await page.getByRole("button", { name: /send message/i }).click();
 });
 
-Then("the form shows a success confirmation", async ({ page }) => {
-  await expect(
-    page.getByRole("heading", { name: /message received/i }),
-  ).toBeVisible({ timeout: 15_000 });
+Then("the form shows a success confirmation", async ({ page, canary }) => {
+  try {
+    await expect(
+      page.getByRole("heading", { name: /message received/i }),
+    ).toBeVisible({ timeout: 15_000 });
+  } catch (err) {
+    // Diagnostics: dump what the route handler captured + any visible error
+    // toast text so a failed canary run is debuggable from CI logs alone.
+    const bodySnippet =
+      typeof canary.responseBody === "string"
+        ? canary.responseBody.slice(0, 400)
+        : JSON.stringify(canary.responseBody)?.slice(0, 400);
+    console.log(
+      `[canary] success-UI not visible. responseStatus=${canary.responseStatus} bodySnippet=${bodySnippet}`,
+    );
+    const toastText = await page
+      .locator('[role="status"], [data-state="open"]')
+      .allTextContents()
+      .catch(() => [] as string[]);
+    console.log(`[canary] live-region/toast text: ${JSON.stringify(toastText)}`);
+    throw err;
+  }
 });
 
 Then(
