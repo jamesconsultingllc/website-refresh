@@ -54,57 +54,40 @@ Before(async ({ context, canary, page }) => {
   page.on("pageerror", (err) => {
     console.log(`[canary][pageerror] ${err.message}`);
   });
+  // Capture the /api/lead response body without going through route.fetch —
+  // route.fetch reissues the request from Node (Playwright UA), which fails
+  // Cloudflare Bot Fight Mode heuristics on the GH runner ASN. route.continue
+  // keeps the request on the browser's network stack so it carries the real
+  // Chrome UA and TLS fingerprint that BFM scores against.
+  page.on("response", async (response) => {
+    const url = response.url();
+    if (!/\/api\/lead(?:\?.*)?$/.test(url)) return;
+    if (response.request().method() !== "POST") return;
+    canary.responseStatus = response.status();
+    try {
+      const text = await response.text();
+      try {
+        canary.responseBody = JSON.parse(text);
+        const id = (canary.responseBody as { id?: unknown })?.id;
+        if (typeof id === "string" && id.length > 0) {
+          canary.contactId = id;
+        }
+      } catch {
+        canary.responseBody = text.slice(0, 400);
+      }
+    } catch (err) {
+      console.warn(
+        `[canary] could not read /api/lead body: ${(err as Error).message}`,
+      );
+    }
+  });
+  // Inject the WAF-skip header on EVERY same-origin request via route.continue
+  // (browser-side). This preserves the browser's UA/TLS fingerprint, so the
+  // request also passes BFM heuristics — the WAF skip rule alone isn't enough
+  // because free-tier BFM doesn't honor the http_request_sbfm skip phase.
   await context.route(SAME_ORIGIN_HOST, async (route: Route) => {
     const req = route.request();
     const headers = { ...req.headers(), "x-canary-auth": CANARY_TOKEN! };
-
-    // For the form submit, proxy through `route.fetch` + `route.fulfill` so
-    // we can buffer the JSON body in Node and assert the HubSpot contact id
-    // even though the form only reads `res.ok` / `res.status`. Mirrors the
-    // pattern used by features/e2e/steps/contact-form.steps.ts.
-    if (req.method() === "POST" && /\/api\/lead$/.test(req.url())) {
-      try {
-        const upstream = await route.fetch({ headers });
-        const text = await upstream.text();
-        canary.responseStatus = upstream.status();
-        try {
-          canary.responseBody = JSON.parse(text);
-          const id = (canary.responseBody as { id?: unknown })?.id;
-          if (typeof id === "string" && id.length > 0) {
-            canary.contactId = id;
-          }
-        } catch (err) {
-          console.warn(
-            `[canary] /api/lead returned non-JSON status=${upstream.status()}:`,
-            err,
-          );
-          canary.responseBody = null;
-        }
-        // `upstream.text()` already decoded compression; strip wire-encoding
-        // headers so the browser doesn't try to re-decompress.
-        const fulfillHeaders = { ...upstream.headers() };
-        delete fulfillHeaders["content-encoding"];
-        delete fulfillHeaders["content-length"];
-        delete fulfillHeaders["transfer-encoding"];
-        await route.fulfill({
-          status: upstream.status(),
-          headers: fulfillHeaders,
-          body: text,
-        });
-      } catch (err) {
-        if (err instanceof Error && /target.*closed/i.test(err.message)) {
-          console.warn(
-            `[canary] /api/lead route dropped by page teardown: ${err.message}`,
-          );
-          canary.responseStatus = 0;
-          await route.abort("failed").catch(() => undefined);
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
     await route.continue({ headers });
   });
 });
