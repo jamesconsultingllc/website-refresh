@@ -37,11 +37,11 @@ name: Nightly canary
 #   E2E_BASE_URL               — REQUIRED. Base URL of the live site (e.g.
 #                                https://www.jamesconsulting.biz). The job
 #                                fails fast if this is unset.
-#   CANARY_EMAIL_DOMAIN        — OPTIONAL. Domain used for canary email
-#                                local-parts. Falls back to
-#                                "jamesconsulting.biz" when unset. Must be
-#                                a domain you own / sink so HubSpot won't
-#                                email real humans.
+#
+# Each canary run uses a unique RFC 2606 `.invalid` email + company domain
+# so HubSpot creates fresh contact + company records that the fixture
+# teardown can fully archive — never associating with the user's real
+# company that shares jamesconsulting.biz.
 
 on:
   schedule:
@@ -63,7 +63,6 @@ jobs:
       E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
       CANARY_BYPASS_TOKEN: ${{ secrets.CANARY_BYPASS_TOKEN }}
       HUBSPOT_PRIVATE_APP_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
-      CANARY_EMAIL_DOMAIN: ${{ vars.CANARY_EMAIL_DOMAIN || 'jamesconsulting.biz' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

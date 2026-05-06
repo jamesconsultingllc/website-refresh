@@ -11,3 +11,5 @@ Feature: Live HubSpot canary
     Then the form shows a success confirmation
     And the lead API responded with HTTP 200
     And the contact exists in HubSpot with the canary email
+    And the company exists in HubSpot with the canary domain
+    And the contact is associated with the canary company
