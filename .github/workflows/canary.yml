@@ -38,10 +38,14 @@ name: Nightly canary
 #                                https://www.jamesconsulting.biz). The job
 #                                fails fast if this is unset.
 #
-# Each canary run uses a unique RFC 2606 `.invalid` email + company domain
-# so HubSpot creates fresh contact + company records that the fixture
-# teardown can fully archive — never associating with the user's real
-# company that shares jamesconsulting.biz.
+# Each canary run uses a unique synthetic subdomain of the owned root
+# domain ("canary-<unique>.jamesconsulting.biz") for the email AND company
+# domain. The subdomain has no MX record (no real email delivery) but the
+# format passes HubSpot's strict email validator — RFC 2606 reserved TLDs
+# like .invalid / .test get rejected with 400. The unique subdomain also
+# guarantees the company-by-domain search misses, so /api/lead creates a
+# fresh company that fixture teardown can archive without touching the
+# user's real company on the bare jamesconsulting.biz domain.
 
 on:
   schedule:

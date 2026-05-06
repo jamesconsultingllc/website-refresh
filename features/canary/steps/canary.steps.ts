@@ -77,13 +77,17 @@ When(
   "I fill in the Contact form with synthetic canary data",
   async ({ page, canary }) => {
     // run id + attempt + ms timestamp guarantees uniqueness across re-runs
-    // and rapid successive dispatches. Use a unique `.invalid` domain
-    // (RFC 2606 reserved, never resolvable) so HubSpot's company-by-domain
-    // search creates a fresh company per run we can fully archive in
-    // teardown — instead of associating the canary contact with the user's
-    // real company that shares jamesconsulting.biz.
+    // and rapid successive dispatches. Use a unique synthetic SUBDOMAIN of
+    // the owned root domain ("canary-<unique>.jamesconsulting.biz") so:
+    //   - HubSpot's contact-email validator accepts the format (it rejects
+    //     RFC 2606 reserved TLDs like .invalid/.test outright with 400).
+    //   - The subdomain has no MX record so no email ever delivers.
+    //   - Each run gets a unique company-by-domain hit, so /api/lead's
+    //     `linkContactToCompany` ALWAYS creates a fresh company we can
+    //     fully archive in teardown — never the user's real company on
+    //     the bare jamesconsulting.biz domain.
     const unique = `${RUN_ID}-${RUN_ATTEMPT}-${Date.now()}`;
-    const domain = `canary-${unique}.invalid`;
+    const domain = `canary-${unique}.jamesconsulting.biz`;
     const email = `canary@${domain}`;
     const companyName = `Canary Co ${unique}`;
     canary.email = email;
