@@ -16,6 +16,8 @@ export function useIsMobile() {
       setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
     };
     mql.addEventListener("change", onChange);
+    // Sync after mount in case viewport changed between initial render and effect.
+    onChange();
     return () => mql.removeEventListener("change", onChange);
   }, []);
 
