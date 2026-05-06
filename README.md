@@ -42,7 +42,7 @@ HubSpot end-to-end.
 | `npm run dev` | Vite dev server (UI only — `/api/lead` will 404) |
 | `npm run dev:functions` | Wrangler-proxied dev server (UI + Pages Functions) |
 | `npm run build` | Production build into `dist/` |
-| `npm run lint` | ESLint over `src/` and `functions/` (i18n, a11y, react-hooks rules) |
+| `npm run lint` | ESLint over the repo (flat config; rule overrides per-folder for shadcn primitives, tests, and i18n) |
 | `npm run typecheck` | `tsc --noEmit` for both app and Functions tsconfigs |
 | `npm run test` | Vitest unit + Gherkin-feature tests once |
 | `npm run test:watch` | Vitest in watch mode |
