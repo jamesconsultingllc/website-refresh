@@ -531,9 +531,10 @@ const SidebarMenuSkeleton = React.forwardRef<
     showIcon?: boolean;
   }
 >(({ className, showIcon = false, ...props }, ref) => {
-  // Random width between 50% and 89% (inclusive). Computed once per instance
-  // via lazy useState init so the value is stable across re-renders without
-  // calling an impure function during render (react-hooks/purity).
+  // Random width between 50% and 89% (inclusive). Computed once per mount
+  // via lazy useState init so the value is stable across re-renders (the
+  // initializer still runs during the first render, and may run twice under
+  // React 18 Strict Mode, but is not re-invoked on subsequent renders).
   const [width] = React.useState(
     () => `${Math.floor(Math.random() * 40) + 50}%`,
   );
