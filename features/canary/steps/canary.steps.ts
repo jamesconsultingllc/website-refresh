@@ -296,18 +296,45 @@ Then(
     // CRM v4 association list endpoint. Object types are PLURAL — singular
     // 404s. Mirrors the path the Pages Function uses to write the
     // association.
-    const res = await fetch(
-      `https://api.hubapi.com/crm/v4/objects/contacts/${encodeURIComponent(canary.contactId!)}` +
-        `/associations/companies`,
-      { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN!}` } },
-    );
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as {
-      results?: { toObjectId?: number | string }[];
-    };
-    const associatedIds = (json.results ?? []).map((r) =>
-      String(r.toObjectId),
-    );
-    expect(associatedIds).toContain(canary.companyId);
+    //
+    // Same eventual-consistency story as contact + company search: the
+    // association graph is also async-indexed, so retry until it shows up
+    // (or definitively isn't going to).
+    let lastStatus = 0;
+    let lastBody = "";
+    let associatedIds: string[] = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = await fetch(
+        `https://api.hubapi.com/crm/v4/objects/contacts/${encodeURIComponent(canary.contactId!)}` +
+          `/associations/companies`,
+        { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN!}` } },
+      );
+      lastStatus = res.status;
+      const text = await res.text();
+      lastBody = text.slice(0, 400);
+      if (res.status === 200) {
+        const json = JSON.parse(text) as {
+          results?: { toObjectId?: number | string }[];
+        };
+        associatedIds = (json.results ?? []).map((r) => String(r.toObjectId));
+        if (associatedIds.includes(canary.companyId!)) break;
+      }
+      console.log(
+        `[canary] association attempt ${attempt + 1} status=${lastStatus} ` +
+          `assocIds=[${associatedIds.join(",")}] expected=${canary.companyId} ` +
+          `bodySnippet=${lastBody}`,
+      );
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+    expect(
+      lastStatus,
+      `HubSpot associations call returned ${lastStatus}: ${lastBody}`,
+    ).toBe(200);
+    expect(
+      associatedIds,
+      `Contact ${canary.contactId} not associated with company ` +
+        `${canary.companyId} after retries; saw [${associatedIds.join(",")}]; ` +
+        `last body: ${lastBody}`,
+    ).toContain(canary.companyId);
   },
 );
