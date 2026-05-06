@@ -95,7 +95,6 @@ const Carousel = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivEl
 
       // Initial sync of can-scroll state with the embla api; embla owns this
       // state externally, so calling setState here is the documented pattern.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       onSelect(api);
       api.on("reInit", onSelect);
       api.on("select", onSelect);
