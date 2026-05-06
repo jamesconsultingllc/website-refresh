@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Preflight for `npm run test:e2e:deployed`: ensure E2E_BASE_URL is set to a
-// non-empty value after the same normalization Playwright applies at runtime.
+// Preflight for any E2E run that targets a deployed URL — `npm run
+// test:e2e:deployed` and the nightly `npm run test:e2e:canary` both shell
+// out to this script. Ensures E2E_BASE_URL is set to a non-empty value
+// after the same normalization Playwright applies at runtime.
 //
 // The normalization here MUST stay in sync with `normalizeBaseUrl` in
 // features/e2e/env.ts. We don't import that module directly — env.ts is
@@ -19,7 +21,7 @@ function normalizeBaseUrl(raw) {
 const normalized = normalizeBaseUrl(process.env.E2E_BASE_URL);
 if (!normalized) {
   console.error(
-    "E2E_BASE_URL is required for test:e2e:deployed " +
+    "E2E_BASE_URL is required for test:e2e:deployed and test:e2e:canary " +
       "(must be non-empty after trim and strip-trailing-slash; matches " +
       "normalizeBaseUrl in features/e2e/env.ts).",
   );
