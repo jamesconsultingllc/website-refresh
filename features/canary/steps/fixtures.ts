@@ -55,6 +55,51 @@ async function archive(
   }
 }
 
+/**
+ * Best-effort search for a HubSpot record by a unique property and return
+ * its id. Used by teardown to recover ids when the scenario failed before
+ * the verification steps captured them — otherwise a mid-scenario failure
+ * (Playwright retry, a flaky HubSpot search, etc.) could leak the
+ * synthetic contact/company into production CRM data.
+ */
+async function searchId(
+  objectType: "contacts" | "companies",
+  propertyName: "email" | "domain",
+  value: string,
+): Promise<string | undefined> {
+  if (!HUBSPOT_TOKEN) return undefined;
+  try {
+    const res = await fetch(
+      `https://api.hubapi.com/crm/v3/objects/${objectType}/search`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${HUBSPOT_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          filterGroups: [
+            {
+              filters: [
+                { propertyName, operator: "EQ", value: value.toLowerCase() },
+              ],
+            },
+          ],
+          properties: [propertyName],
+          limit: 1,
+        }),
+      },
+    );
+    if (!res.ok) return undefined;
+    const json = (await res.json()) as {
+      results?: { id?: string }[];
+    };
+    return json.results?.[0]?.id;
+  } catch {
+    return undefined;
+  }
+}
+
 export const test = base.extend<{ canary: CanaryState }>({
   canary: async ({}, use) => {
     const state: CanaryState = {};
@@ -65,13 +110,29 @@ export const test = base.extend<{ canary: CanaryState }>({
     // even when the scenario's assertions failed, so a verify-step
     // regression doesn't leak records into the CRM. HubSpot DELETE is a
     // soft archive and is idempotent (returns 204 against already-archived,
-    // 404 if the record never persisted). Archive the contact first to
-    // remove the association, then the company.
-    if (state.contactId) {
-      await archive("contacts", state.contactId);
+    // 404 if the record never persisted).
+    //
+    // If the scenario failed BEFORE the verification steps captured ids
+    // (form submission succeeded, but a later assertion or a Playwright
+    // retry threw out of the steps that set contactId/companyId), fall
+    // back to searching HubSpot by the unique synthetic email/domain we
+    // know we used so the records still get cleaned up. The unique
+    // identifiers are baked from RUN_ID + RUN_ATTEMPT + ms timestamp, so
+    // the search can't false-positive on an unrelated record.
+    let contactId = state.contactId;
+    if (!contactId && state.email) {
+      contactId = await searchId("contacts", "email", state.email);
     }
-    if (state.companyId) {
-      await archive("companies", state.companyId);
+    let companyId = state.companyId;
+    if (!companyId && state.companyDomain) {
+      companyId = await searchId("companies", "domain", state.companyDomain);
+    }
+    // Archive the contact first to remove the association, then the company.
+    if (contactId) {
+      await archive("contacts", contactId);
+    }
+    if (companyId) {
+      await archive("companies", companyId);
     }
   },
 });

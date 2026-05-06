@@ -56,7 +56,11 @@ if (isCanary) {
         "with the Cloudflare WAF skip rule.",
     );
   }
-  if (!process.env.HUBSPOT_PRIVATE_APP_TOKEN) {
+  // Trim before the empty-check so a whitespace-only value fails fast here
+  // instead of further down in the canary steps (which also trim and would
+  // otherwise throw a less obvious error). Matches the pattern used for
+  // CANARY_BYPASS_TOKEN above.
+  if (!process.env.HUBSPOT_PRIVATE_APP_TOKEN?.trim()) {
     throw new Error(
       "CANARY_MODE=1 requires HUBSPOT_PRIVATE_APP_TOKEN to verify and archive " +
         "the synthetic contact.",
