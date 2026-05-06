@@ -2,8 +2,10 @@
  * Playwright-BDD step definitions for ../canary.feature.
  *
  * Drives a real browser through the live deployed Contact form, lets the
- * Pages Function create a real HubSpot contact, then verifies the contact
- * via the HubSpot REST API. The fixture teardown archives the contact.
+ * Pages Function create a real HubSpot contact + company (and the
+ * contact↔company association), then verifies all three via the HubSpot
+ * REST API. The fixture teardown archives both the contact and the
+ * company.
  *
  * Cloudflare Bot Fight Mode blocks the GH Actions runner ASN at the edge
  * before requests reach the Pages Function. The X-Canary-Auth header pairs
@@ -126,14 +128,13 @@ Then("the form shows a success confirmation", async ({ page, canary }) => {
       page.getByRole("heading", { name: /message received/i }),
     ).toBeVisible({ timeout: 15_000 });
   } catch (err) {
-    // Diagnostics: dump what the route handler captured + any visible error
-    // toast text so a failed canary run is debuggable from CI logs alone.
-    const bodySnippet =
-      typeof canary.responseBody === "string"
-        ? canary.responseBody.slice(0, 400)
-        : JSON.stringify(canary.responseBody)?.slice(0, 400);
+    // Diagnostics: dump what we captured + any visible error toast text so
+    // a failed canary run is debuggable from CI logs alone. We don't read
+    // the /api/lead response body — the form's fetch only inspects
+    // res.ok/res.status, so the body stream is never consumed by the
+    // browser and Playwright's response.text() would hang.
     console.log(
-      `[canary] success-UI not visible. responseStatus=${canary.responseStatus} bodySnippet=${bodySnippet}`,
+      `[canary] success-UI not visible. responseStatus=${canary.responseStatus}`,
     );
     const toastText = await page
       .locator('[role="status"], [data-state="open"]')

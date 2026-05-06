@@ -22,7 +22,6 @@ export type CanaryState = {
   contactId?: string;
   companyId?: string;
   responseStatus?: number;
-  responseBody?: { ok?: boolean; id?: string; testMode?: boolean } | null;
 };
 
 const HUBSPOT_TOKEN = process.env.HUBSPOT_PRIVATE_APP_TOKEN?.trim();
