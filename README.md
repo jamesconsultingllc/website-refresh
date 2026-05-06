@@ -13,7 +13,7 @@ form that creates HubSpot leads via a Cloudflare Pages Function.
 | Layer | Stack |
 |-------|-------|
 | UI | Vite + React 18 + TypeScript, Tailwind CSS, shadcn/ui (Radix primitives), lucide-react icons |
-| i18n | i18next + react-i18next; locale JSON under `src/locales/{en,es}/`; `eslint-plugin-i18next` enforces no literal user-facing strings |
+| i18n | i18next + react-i18next; locale JSON under `src/locales/en/` (English only today; add `src/locales/<lng>/` and extend `supportedLngs` to introduce more); `eslint-plugin-i18next` enforces no literal user-facing strings |
 | Forms | React Hook Form + Zod validation |
 | Edge / API | Cloudflare Pages + Pages Functions (`functions/api/lead.ts`) |
 | CRM | HubSpot v3/v4 CRM (contacts + companies + association) via Private App token |
@@ -58,7 +58,7 @@ src/                      React app (UI, hooks, locales, tests)
   components/
     ui/                   shadcn/ui primitives (don't edit by hand; regen via shadcn CLI)
   pages/                  Top-level routes (Index = single-page marketing site)
-  locales/{en,es}/        i18n JSON catalogs
+  locales/en/             i18n JSON catalogs (English only today)
   test/                   Vitest setup (jsdom, matchMedia polyfill, i18n bootstrap)
 functions/
   api/lead.ts             POST /api/lead — Zod-validates, posts to HubSpot, links to company
