@@ -234,11 +234,18 @@ Then(
     // and writes the association on its own.
     //
     // Resolution path: list the contact's associated companies (v4),
-    // pick the one HubSpot auto-created, then read it back and verify
-    // its domain matches our synthetic canary subdomain. We deliberately
-    // do NOT search by domain — the search index is eventually-consistent
-    // and was the source of the previous flake. The associations and
-    // batch-read endpoints are immediately consistent.
+    // pick the one HubSpot auto-created, then read it back via the v3
+    // single-object read and verify its domain matches our synthetic
+    // canary subdomain. We deliberately do NOT search by domain — the
+    // search index is eventually-consistent and was the source of the
+    // previous flake.
+    //
+    // The v4 associations endpoint and the v3 object read are far more
+    // consistent than the search index, but the auto-create+associate
+    // automation is itself asynchronous (it fires after the contact is
+    // created and can take a moment to land), so we still poll the
+    // associations call below until it returns the auto-created company
+    // — or give up after the retry budget.
     let lastStatus = 0;
     let lastBody = "";
     let resolvedCompanyId: string | null = null;
