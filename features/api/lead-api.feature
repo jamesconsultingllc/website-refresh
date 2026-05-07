@@ -19,16 +19,13 @@ Feature: Lead capture API
 
   Rule: Real prospects are captured exactly once
 
-    Scenario: A new prospect with a corporate email is captured and linked to a Company
+    Scenario: A new prospect with a corporate email is captured (HubSpot auto-creates and associates the company)
       Given HubSpot is configured and will accept the contact with id "111"
-      And HubSpot will not find an existing company by domain
-      And HubSpot will create a company and return id "222"
-      And HubSpot will accept the contact-to-company association
       When a visitor submits a valid lead with a corporate email and company name
       Then the response status is 200
       And the JSON body reports the new contact id "111"
-      And the JSON body reports the linked company id "222"
       And the JSON body reports deduped as false
+      And the API never calls any HubSpot /companies or /associations endpoints
 
     Scenario: A returning prospect is treated as success, not as an error
       Given HubSpot is configured and will reject the contact as a duplicate of id "555"
@@ -36,16 +33,6 @@ Feature: Lead capture API
       Then the response status is 200
       And the JSON body reports the new contact id "555"
       And the JSON body reports deduped as true
-
-  Rule: Free-mail submissions don't pollute the company graph
-
-    Scenario: A gmail.com submitter creates a Company by name only, never by domain
-      Given HubSpot is configured and will accept the contact with id "111"
-      And HubSpot will create a company and return id "C-FREEMAIL"
-      And HubSpot will accept the contact-to-company association
-      When a visitor submits a valid lead from a free-mail provider
-      Then the API never calls the HubSpot company-search endpoint
-      And the Company POST body does not contain a "domain" property
 
   Rule: Failures degrade gracefully without leaking PII
 

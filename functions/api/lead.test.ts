@@ -238,10 +238,7 @@ describe("POST /api/lead — server configuration", () => {
   });
 
   it("trims whitespace-padded HubSpot tokens before sending to HubSpot", async () => {
-    queue(
-      { status: 201, _json: { id: "999" } },
-      { status: 200, _json: { results: [] } },
-    );
+    queue({ status: 201, _json: { id: "999" } });
     const res = await handler({
       request: mkReq({ ...VALID, company: undefined }),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "  padded-tkn\n" },
@@ -253,13 +250,8 @@ describe("POST /api/lead — server configuration", () => {
 });
 
 describe("POST /api/lead — happy path", () => {
-  it("creates a contact, links a company by domain, and returns ok=true with the new id", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                      // POST contacts
-      { status: 200, _json: { results: [] } },                    // companies search (no hit)
-      { status: 201, _json: { id: "222" } },                      // POST companies
-      { status: 204 },                                            // PUT v4 association
-    );
+  it("creates a contact and returns ok=true with the new id (HubSpot auto-creates+associates the company server-side)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
 
     const res = await handler({
       request: mkReq(VALID),
@@ -270,11 +262,13 @@ describe("POST /api/lead — happy path", () => {
     expect(await res.json()).toEqual({
       ok: true,
       id: "111",
-      companyId: "222",
       deduped: false,
     });
 
-    // Contact create call -- only the allowlist should appear in `properties`.
+    // Exactly ONE upstream call — the contact create. No /companies/search,
+    // /companies POST, or v4 association PUT: HubSpot's built-in
+    // "Automatically create and associate companies" automation owns that.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const [contactsUrl, contactsInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(contactsUrl).toBe("https://api.hubapi.com/crm/v3/objects/contacts");
     expect(contactsInit.method).toBe("POST");
@@ -287,15 +281,6 @@ describe("POST /api/lead — happy path", () => {
       "lastname",
       "message",
     ]);
-
-    // v4 association call -- documented form with explicit HUBSPOT_DEFINED type id 1
-    // (Primary). Pinning the URL guards against regressions to the deprecated
-    // `/default/` shorthand or the singular `/contact/.../company/` form.
-    const [assocUrl, assocInit] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(assocUrl).toBe(
-      "https://api.hubapi.com/crm/v4/objects/contacts/111/associations/companies/222/1",
-    );
-    expect(assocInit.method).toBe("PUT");
   });
 
   it("ignores attacker-controlled extra fields (no spread of input into HubSpot properties)", async () => {
@@ -350,7 +335,6 @@ describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
     expect(await res.json()).toEqual({
       ok: true,
       id: "7654321",
-      companyId: null,
       deduped: true,
     });
   });
@@ -382,38 +366,9 @@ describe("POST /api/lead — HubSpot upstream errors", () => {
   });
 });
 
-describe("POST /api/lead — company linking by email domain", () => {
-  it("creates a Company without a domain (and no domain search) when the email is on a free-mail provider (gmail.com)", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                   // contact
-      { status: 201, _json: { id: "C-FREEMAIL" } },            // company create (no search, no domain)
-      { status: 204 },                                         // associate
-    );
-
-    const res = await handler({
-      request: mkReq({ ...VALID, email: "ada@gmail.com" }),
-      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
-    });
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-FREEMAIL" });
-    // No /search call -- the function bypasses domain search for free-mail providers.
-    const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
-    expect(urls.some((u) => u.includes("/companies/search"))).toBe(false);
-    // The Company create call must NOT include a domain property (would otherwise pin gmail.com as a tenant).
-    const companyCreateCall = fetchMock.mock.calls.find((c) =>
-      (c as [string])[0].endsWith("/crm/v3/objects/companies"),
-    ) as [string, RequestInit];
-    const sentBody = JSON.parse(companyCreateCall[1].body as string) as { properties: Record<string, unknown> };
-    expect(sentBody.properties).not.toHaveProperty("domain");
-  });
-
-  it("re-uses an existing Company when domain search returns a hit", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                                      // contact
-      { status: 200, _json: { results: [{ id: "C-EXISTING" }] } },                // companies search hit
-      { status: 204 },                                                            // association
-    );
+describe("POST /api/lead — company creation/association is server-side", () => {
+  it("does NOT make any /companies/* or v4 /associations/* calls (HubSpot's automation handles it)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
 
     const res = await handler({
       request: mkReq(VALID),
@@ -421,26 +376,15 @@ describe("POST /api/lead — company linking by email domain", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-EXISTING" });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    // No POST /companies (creation) -- search hit, then associate only.
+    expect(await res.json()).toMatchObject({ ok: true, id: "111", deduped: false });
+    // The function MUST NOT call any company-side HubSpot endpoints —
+    // we delegate that entirely to HubSpot's "Automatically create and
+    // associate companies with contacts" automation. Catching a
+    // regression here protects against silently re-introducing the race
+    // that produced duplicate companies in the canary suite.
     const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
-    expect(urls.some((u) => u.endsWith("/crm/v3/objects/companies") && !u.includes("search"))).toBe(false);
-  });
-
-  it("does NOT fail the lead submission when company-link calls fail", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                              // contact OK
-      { status: 500, _json: {} },                                         // companies search fails
-      { status: 500, _json: {} },                                         // companies create fails
-    );
-
-    const res = await handler({
-      request: mkReq(VALID),
-      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
-    });
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: null });
+    expect(urls.some((u) => u.includes("/companies"))).toBe(false);
+    expect(urls.some((u) => u.includes("/associations/"))).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

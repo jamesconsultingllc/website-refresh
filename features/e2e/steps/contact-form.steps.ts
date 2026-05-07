@@ -127,7 +127,7 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       // Mirror what we fulfill so the response-assertion step can verify a
       // consistent shape in local mode too. Otherwise the assertion is
       // useDeployed-only and silently degrades to `expect(undefined)`.
-      const localBody = { ok: true, id: "111", deduped: false, companyId: null };
+      const localBody = { ok: true, id: "111", deduped: false };
       call.responseStatus = 200;
       call.responseBody = localBody;
       await route.fulfill({

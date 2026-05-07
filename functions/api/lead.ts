@@ -1,14 +1,21 @@
 /**
  * Cloudflare Pages Function — receives lead-form submissions from the homepage
- * and creates a HubSpot CRM contact (and optionally a Company link) via the
- * v3/v4 APIs. Lives at the same origin as the static site, so no CORS.
+ * and creates a HubSpot CRM contact via the v3 API. Lives at the same origin
+ * as the static site, so no CORS.
  *
  * Endpoint: POST /api/lead   { firstname, lastname, email, company?, message? }
  *
+ * Company creation + contact↔company association is delegated to HubSpot's
+ * built-in "Automatically create and associate companies with contacts"
+ * setting (Settings → Objects → Companies → Automation). HubSpot derives the
+ * company from the contact's email domain on the server side, which avoids
+ * the race we used to hit when this function tried to create+associate
+ * concurrently with HubSpot's own automation. Free-mail / personal-email
+ * domains are excluded by HubSpot's automation, so we don't need a
+ * client-side allowlist anymore.
+ *
  * Required HubSpot scopes on the Service Key / Private App token:
  *   - crm.objects.contacts.write   (always)
- *   - crm.objects.companies.read   (search company by email domain)
- *   - crm.objects.companies.write  (create + associate company)
  *
  * Per-environment secret:
  *   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
@@ -113,152 +120,7 @@ function securityHeaders(): HeadersInit {
   };
 }
 
-// Common free-mail domains. Used so we don't create a HubSpot Company keyed
-// on `gmail.com` (which would then swallow every gmail submitter).
-const FREEMAIL_DOMAINS = new Set<string>([
-  "gmail.com",
-  "googlemail.com",
-  "yahoo.com",
-  "ymail.com",
-  "hotmail.com",
-  "outlook.com",
-  "live.com",
-  "msn.com",
-  "icloud.com",
-  "me.com",
-  "mac.com",
-  "aol.com",
-  "proton.me",
-  "protonmail.com",
-  "pm.me",
-  "gmx.com",
-  "gmx.net",
-  "mail.com",
-  "yandex.com",
-  "yandex.ru",
-  "zoho.com",
-  "fastmail.com",
-  "tutanota.com",
-  "tuta.io",
-]);
-
-function emailDomain(email: string): string | null {
-  const at = email.lastIndexOf("@");
-  if (at < 0 || at === email.length - 1) return null;
-  return email.slice(at + 1).toLowerCase();
-}
-
 const HUBSPOT_BASE = "https://api.hubapi.com";
-
-async function searchCompanyByDomain(token: string, domain: string): Promise<string | null> {
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies/search`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      filterGroups: [
-        { filters: [{ propertyName: "domain", operator: "EQ", value: domain }] },
-      ],
-      properties: ["domain", "name"],
-      limit: 1,
-    }),
-  });
-  if (!res.ok) {
-    console.error("Company search failed", { status: res.status });
-    return null;
-  }
-  const data = (await res.json()) as { results?: Array<{ id?: string }> };
-  return data.results?.[0]?.id ?? null;
-}
-
-async function createCompany(
-  token: string,
-  name: string,
-  domain: string | null,
-): Promise<string | null> {
-  const properties: Record<string, string> = { name };
-  if (domain) properties.domain = domain;
-
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ properties }),
-  });
-
-  // Race / concurrent submission for the same domain — fall back to search.
-  if (res.status === 409 && domain) {
-    return await searchCompanyByDomain(token, domain);
-  }
-  if (!res.ok) {
-    console.error("Company create failed", { status: res.status, hasDomain: !!domain });
-    return null;
-  }
-  const data = (await res.json()) as { id?: string };
-  return data.id ?? null;
-}
-
-async function associateContactToCompany(
-  token: string,
-  contactId: string,
-  companyId: string,
-): Promise<boolean> {
-  // v4 association endpoint with an explicit HUBSPOT_DEFINED type id.
-  //   PUT /crm/v4/objects/contacts/{contactId}/associations/companies/{companyId}/{typeId}
-  // - Object type segments are PLURAL (`contacts`/`companies`); singular 404s.
-  // - typeId 1 = "Primary" company (the contact's main employer; sets
-  //   `associatedcompanyid`). The legacy `/default/` shorthand still works at
-  //   time of writing but is deprecated; this is the documented stable form.
-  //   https://developers.hubspot.com/docs/api-reference/latest/crm/associations
-  const PRIMARY_CONTACT_TO_COMPANY_TYPE_ID = 1;
-  const url =
-    `${HUBSPOT_BASE}/crm/v4/objects/contacts/${encodeURIComponent(contactId)}` +
-    `/associations/companies/${encodeURIComponent(companyId)}` +
-    `/${PRIMARY_CONTACT_TO_COMPANY_TYPE_ID}`;
-  const res = await fetch(url, {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    console.error("Contact↔Company associate failed", { status: res.status });
-  }
-  return res.ok;
-}
-
-/**
- * Best-effort: create (or look up) a Company and associate the contact with it.
- * Never throws — a failure here MUST NOT fail the lead submission.
- */
-async function linkContactToCompany(
-  token: string,
-  contactId: string,
-  companyName: string,
-  email: string,
-): Promise<string | null> {
-  try {
-    const domain = emailDomain(email);
-    const useDomain = domain && !FREEMAIL_DOMAINS.has(domain) ? domain : null;
-
-    let companyId: string | null = null;
-    if (useDomain) {
-      companyId = await searchCompanyByDomain(token, useDomain);
-    }
-    if (!companyId) {
-      companyId = await createCompany(token, companyName, useDomain);
-    }
-    if (companyId) {
-      await associateContactToCompany(token, contactId, companyId);
-    }
-    return companyId;
-  } catch (err) {
-    console.error("Company link failed", { reason: (err as Error)?.name ?? "unknown" });
-    return null;
-  }
-}
 
 const json = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), {
@@ -353,7 +215,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       // Generic message — don't leak whether the token is configured.
       return json(403, { error: "test_mode_rejected" });
     }
-    return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
+    return json(200, { ok: true, id: "test-mode", deduped: false, testMode: true });
   }
 
   // After validation passes, all required fields are guaranteed strings.
@@ -383,8 +245,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let deduped = false;
 
   if (hsRes.status === 409) {
-    // Contact already exists. Still link the company — recover the existing
-    // contact id from HubSpot's error payload:
+    // Contact already exists. Recover the existing contact id from HubSpot's
+    // error payload:
     //   { "message": "Contact already exists. Existing ID: 12345", ... }
     deduped = true;
     try {
@@ -402,15 +264,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     contactId = data.id ?? null;
   }
 
-  let companyId: string | null = null;
-  if (contactId && isNonEmptyString(body.company, 120)) {
-    companyId = await linkContactToCompany(
-      hubspotToken,
-      contactId,
-      (body.company as string).trim(),
-      properties.email,
-    );
-  }
-
-  return json(200, { ok: true, id: contactId, companyId, deduped });
+  // Company creation + contact↔company association is handled server-side by
+  // HubSpot's "Automatically create and associate companies with contacts"
+  // setting (Settings → Objects → Companies → Automation). HubSpot derives the
+  // company from the contact's email domain on its own, so we no longer need
+  // crm.objects.companies.{read,write} scopes on this token — and we avoid
+  // the race we used to hit when this function tried to create+associate
+  // concurrently with HubSpot's automation.
+  return json(200, { ok: true, id: contactId, deduped });
 };

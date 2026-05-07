@@ -127,22 +127,13 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
 
   Rule("Real prospects are captured exactly once", ({ RuleScenario }) => {
     RuleScenario(
-      "A new prospect with a corporate email is captured and linked to a Company",
+      "A new prospect with a corporate email is captured (HubSpot auto-creates and associates the company)",
       ({ Given, And, When, Then }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean; companyId: string | null };
+        let body: { ok: boolean; id: string; deduped: boolean };
 
         Given('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
           queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will not find an existing company by domain", () => {
-          queue({ status: 200, _json: { results: [] } });
-        });
-        And('HubSpot will create a company and return id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will accept the contact-to-company association", () => {
-          queue({ status: 204 });
         });
         When("a visitor submits a valid lead with a corporate email and company name", async () => {
           res = await handler({
@@ -157,11 +148,19 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         And('the JSON body reports the new contact id {string}', (_ctx, id: string) => {
           expect(body.id).toBe(id);
         });
-        And('the JSON body reports the linked company id {string}', (_ctx, id: string) => {
-          expect(body.companyId).toBe(id);
-        });
         And("the JSON body reports deduped as false", () => {
           expect(body.deduped).toBe(false);
+        });
+        And("the API never calls any HubSpot /companies or /associations endpoints", () => {
+          // Company creation + contact↔company association is delegated to
+          // HubSpot's "Automatically create and associate companies" automation,
+          // so this Pages Function MUST NOT call those endpoints itself.
+          // Catching a regression here protects against re-introducing the
+          // race that produced duplicate companies in the canary suite.
+          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
+          expect(urls.some((u: string) => u.includes("/companies"))).toBe(false);
+          expect(urls.some((u: string) => u.includes("/associations/"))).toBe(false);
+          expect(fetchMock).toHaveBeenCalledTimes(1);
         });
       },
     );
@@ -170,7 +169,7 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
       "A returning prospect is treated as success, not as an error",
       ({ Given, When, Then, And }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean; companyId: string | null };
+        let body: { ok: boolean; id: string; deduped: boolean };
 
         Given('HubSpot is configured and will reject the contact as a duplicate of id {string}', (_ctx, id: string) => {
           queue({
@@ -193,44 +192,6 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
         And("the JSON body reports deduped as true", () => {
           expect(body.deduped).toBe(true);
-        });
-      },
-    );
-  });
-
-  Rule("Free-mail submissions don't pollute the company graph", ({ RuleScenario }) => {
-    RuleScenario(
-      "A gmail.com submitter creates a Company by name only, never by domain",
-      ({ Given, And, When, Then }) => {
-        Given('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And('HubSpot will create a company and return id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will accept the contact-to-company association", () => {
-          queue({ status: 204 });
-        });
-        When("a visitor submits a valid lead from a free-mail provider", async () => {
-          const res = await handler({
-            request: mkReq({ ...VALID, email: "ada@gmail.com" }),
-            env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
-          });
-          expect(res.status).toBe(200);
-        });
-        Then("the API never calls the HubSpot company-search endpoint", () => {
-          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
-          expect(urls.some((u: string) => u.includes("/companies/search"))).toBe(false);
-        });
-        And('the Company POST body does not contain a {string} property', (_ctx, key: string) => {
-          const companyCall = fetchMock.mock.calls.find((c: [string]) =>
-            (c[0] as string).endsWith("/crm/v3/objects/companies"),
-          ) as [string, RequestInit] | undefined;
-          expect(companyCall).toBeDefined();
-          const sent = JSON.parse(companyCall![1].body as string) as {
-            properties: Record<string, unknown>;
-          };
-          expect(sent.properties).not.toHaveProperty(key);
         });
       },
     );
