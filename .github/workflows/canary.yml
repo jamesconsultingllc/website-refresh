@@ -54,9 +54,10 @@ name: Nightly canary
 # user's real company on the bare jamesconsulting.biz domain.
 
 on:
-  schedule:
-    # 06:00 UTC = 02:00 ET (off-peak)
-    - cron: "0 6 * * *"
+  # Nightly schedule disabled — run manually via workflow_dispatch instead.
+  # schedule:
+  #   # 06:00 UTC = 02:00 ET (off-peak)
+  #   - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
