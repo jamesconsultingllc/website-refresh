@@ -122,7 +122,7 @@ jobs:
       # dorny/test-reporter creates a check run with the Vitest results.
       checks: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
@@ -172,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
@@ -249,7 +249,7 @@ jobs:
       group: pages-preview-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
@@ -518,7 +518,7 @@ jobs:
       new_deployment_url: ${{ steps.deploy.outputs['deployment-url'] }}
       previous_deployment_id: ${{ steps.prev.outputs.id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
@@ -623,7 +623,7 @@ jobs:
       # than `needs.e2e-deployed.result == 'failure'` for that reason.
       playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
