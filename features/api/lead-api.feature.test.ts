@@ -130,7 +130,7 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
       "A new prospect with a corporate email is captured (HubSpot auto-creates and associates the company)",
       ({ Given, And, When, Then }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean };
+        let body: unknown;
 
         Given('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
           queue({ status: 201, _json: { id } });
@@ -145,11 +145,8 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And('the JSON body reports the new contact id {string}', (_ctx, id: string) => {
-          expect(body.id).toBe(id);
-        });
-        And("the JSON body reports deduped as false", () => {
-          expect(body.deduped).toBe(false);
+        And("the JSON body is exactly an ok acknowledgement", () => {
+          expect(body).toEqual({ ok: true });
         });
         And("the API never calls any HubSpot /companies or /associations endpoints", () => {
           // Company creation + contact↔company association is delegated to
@@ -166,10 +163,11 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
     );
 
     RuleScenario(
-      "A returning prospect is treated as success, not as an error",
+      "A returning prospect gets the same response as a new one, so the API can't be used to check who is in the CRM",
       ({ Given, When, Then, And }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean };
+        let body: unknown;
+        let raw: string;
 
         Given('HubSpot is configured and will reject the contact as a duplicate of id {string}', (_ctx, id: string) => {
           queue({
@@ -182,16 +180,24 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
             request: mkReq({ ...VALID, company: undefined }),
             env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
           });
-          body = (await res.json()) as typeof body;
+          raw = await res.text();
+          body = JSON.parse(raw);
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And('the JSON body reports the new contact id {string}', (_ctx, id: string) => {
-          expect(body.id).toBe(id);
+        And("the JSON body is exactly an ok acknowledgement", () => {
+          expect(body).toEqual({ ok: true });
         });
-        And("the JSON body reports deduped as true", () => {
-          expect(body.deduped).toBe(true);
+        And('the response body must not contain the existing contact id {string}', (_ctx, id: string) => {
+          expect(raw).not.toContain(id);
+        });
+        And("the existing contact is not modified", () => {
+          // Only the single create attempt; no PATCH/upsert/association call
+          // against the record HubSpot reported as existing.
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+          expect(init.method).toBe("POST");
         });
       },
     );

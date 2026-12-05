@@ -206,10 +206,12 @@ Tailwind CSS v4 is configured CSS-first: the `@theme` block in `src/index.css` (
 Cloudflare Pages Function exporting `onRequestPost: PagesFunction<Env>`. Endpoint `POST /api/lead` validates `{ firstname, lastname, email, company?, message? }`, then:
 
 1. Creates a HubSpot CRM v3 contact (`POST https://api.hubapi.com/crm/v3/objects/contacts`).
-2. On `409` (duplicate), parses the existing contact ID from the error message (`/Existing ID:\s*(\d+)/`) and proceeds.
-3. If `company` was provided, searches for an existing company by domain (derived from the email), creates one if missing, then associates the contact to the company via the v4 association URL with HubSpot-defined type id `1` ("Primary" contact↔company; sets `associatedcompanyid`).
+2. Treats `409` (contact already exists) as success and leaves the existing record untouched.
+3. Returns `{ "ok": true }` for both a new and an existing contact. No record ids or "deduped" flag: the endpoint is public, so any difference would let anyone check whether an email is in the CRM.
 
-Required bindings on Pages: secret `HUBSPOT_PRIVATE_APP_TOKEN` (scopes `crm.objects.contacts.write`, `crm.objects.companies.read`, `crm.objects.companies.write`). Pages env scopes are **Production** + **Preview** — push the secret to both:
+Company creation and the contact↔company association are done by HubSpot's "Automatically create and associate companies with contacts" setting, not by this function.
+
+Required bindings on Pages: secret `HUBSPOT_PRIVATE_APP_TOKEN` (scope `crm.objects.contacts.write`). Pages env scopes are **Production** + **Preview** — push the secret to both:
 
 ```bash
 npm run pages:secret:preview     # covers develop, release/*, feature/*
@@ -220,7 +222,7 @@ Same-origin fetch — **no CORS code** in the Function. Don't reintroduce it.
 
 When changing contact-creation logic or adding new HubSpot calls, consult the HubSpot API reference: https://developers.hubspot.com/docs/api-reference/latest/overview (Contacts: https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/contacts). Stay on v3.
 
-**Do not switch this endpoint to `POST /crm/v3/objects/contacts/batch/upsert` (or any upsert keyed by `email`).** The endpoint is public and unauthenticated, so upsert-by-email would let any caller overwrite arbitrary fields on an existing HubSpot contact by submitting that contact's email. The current create-only flow with `409 → ID extracted, deduped` is the deliberate secure default. If a future change genuinely needs upsert semantics, gate it first (e.g. Cloudflare Turnstile verification, an authenticated origin signature, or moving the call behind a server-side authenticated path).
+**Do not switch this endpoint to `POST /crm/v3/objects/contacts/batch/upsert` (or any upsert keyed by `email`).** The endpoint is public and unauthenticated, so upsert-by-email would let any caller overwrite arbitrary fields on an existing HubSpot contact by submitting that contact's email. The current create-only flow (`409` answered like a new contact, existing record untouched) is the deliberate secure default. If a future change genuinely needs upsert semantics, gate it first (e.g. Cloudflare Turnstile verification, an authenticated origin signature, or moving the call behind a server-side authenticated path).
 
 ### Cross-Cutting Repo Standards
 

@@ -23,16 +23,16 @@ Feature: Lead capture API
       Given HubSpot is configured and will accept the contact with id "111"
       When a visitor submits a valid lead with a corporate email and company name
       Then the response status is 200
-      And the JSON body reports the new contact id "111"
-      And the JSON body reports deduped as false
+      And the JSON body is exactly an ok acknowledgement
       And the API never calls any HubSpot /companies or /associations endpoints
 
-    Scenario: A returning prospect is treated as success, not as an error
+    Scenario: A returning prospect gets the same response as a new one, so the API can't be used to check who is in the CRM
       Given HubSpot is configured and will reject the contact as a duplicate of id "555"
       When a visitor re-submits the same lead
       Then the response status is 200
-      And the JSON body reports the new contact id "555"
-      And the JSON body reports deduped as true
+      And the JSON body is exactly an ok acknowledgement
+      And the response body must not contain the existing contact id "555"
+      And the existing contact is not modified
 
   Rule: Failures degrade gracefully without leaking PII
 

@@ -250,7 +250,7 @@ describe("POST /api/lead — server configuration", () => {
 });
 
 describe("POST /api/lead — happy path", () => {
-  it("creates a contact and returns ok=true with the new id (HubSpot auto-creates+associates the company server-side)", async () => {
+  it("creates a contact and returns only ok=true, no record ids (HubSpot auto-creates+associates the company server-side)", async () => {
     queue({ status: 201, _json: { id: "111" } });
 
     const res = await handler({
@@ -259,11 +259,7 @@ describe("POST /api/lead — happy path", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      id: "111",
-      deduped: false,
-    });
+    expect(await res.json()).toEqual({ ok: true });
 
     // Exactly ONE upstream call — the contact create. No /companies/search,
     // /companies POST, or v4 association PUT: HubSpot's built-in
@@ -313,7 +309,7 @@ describe("POST /api/lead — happy path", () => {
 });
 
 describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
-  it("treats 409 as success, parses Existing ID, and reports deduped=true", async () => {
+  it("answers 409 exactly like a new contact: same body, no existing id, no further calls", async () => {
     queue(
       {
         status: 409,
@@ -323,7 +319,6 @@ describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
           category: "CONFLICT",
         },
       },
-      // No company provided in this test, so no company-link calls expected.
     );
 
     const res = await handler({
@@ -332,11 +327,13 @@ describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      id: "7654321",
-      deduped: true,
-    });
+    const raw = await res.text();
+    // Identical to the new-contact response, so the endpoint can't be used
+    // to check whether an email is already in the CRM.
+    expect(JSON.parse(raw)).toEqual({ ok: true });
+    expect(raw).not.toContain("7654321");
+    // Create-only: the existing record is never touched.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -376,7 +373,7 @@ describe("POST /api/lead — company creation/association is server-side", () =>
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", deduped: false });
+    expect(await res.json()).toEqual({ ok: true });
     // The function MUST NOT call any company-side HubSpot endpoints —
     // we delegate that entirely to HubSpot's "Automatically create and
     // associate companies with contacts" automation. Catching a
@@ -450,6 +447,6 @@ describe("POST /api/lead — HubSpot transport failures", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: null });
+    expect(await res.json()).toEqual({ ok: true });
   });
 });
