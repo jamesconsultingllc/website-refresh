@@ -124,7 +124,9 @@ const Nav = () => {
         <nav
           id="mobile-menu"
           aria-label={t("nav.label")}
-          className="md:hidden border-t border-border bg-background px-6 pb-6 pt-2"
+          // Capped to the space under the 64px header and scrollable, so the
+          // CTA stays reachable on short (e.g. landscape phone) screens.
+          className="md:hidden max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-border bg-background px-6 pb-6 pt-2"
         >
           <ul className="flex flex-col">
             {NAV_LINKS.map(({ href, key }) => (
@@ -139,7 +141,7 @@ const Nav = () => {
               </li>
             ))}
           </ul>
-          <Button asChild className="mt-4 w-full rounded-full bg-foreground text-background hover:bg-foreground/85">
+          <Button asChild size="lg" className="mt-4 w-full rounded-full bg-foreground text-background hover:bg-foreground/85">
             <a href="#contact" onClick={closeMenu}>{t("nav.getQuote")}</a>
           </Button>
         </nav>

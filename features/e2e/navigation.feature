@@ -29,6 +29,12 @@ Feature: Site navigation on small screens
       When the visitor opens the menu
       Then the page has no axe-core violations at WCAG 2 A and AA
 
+    Scenario: The Get a quote button stays reachable on a short landscape screen
+      Given the viewport is 667 by 280 CSS pixels
+      And the home page is loaded
+      When the visitor opens the menu
+      Then the Get a quote button in the menu can be scrolled into view and is at least 44 pixels tall
+
   Rule: Desktops keep the inline navigation
 
     Scenario: No menu button on wide screens

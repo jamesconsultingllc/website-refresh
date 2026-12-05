@@ -2,7 +2,11 @@ import { expect } from "@playwright/test";
 import { createBdd } from "playwright-bdd";
 import { test } from "./fixtures";
 
-const { When, Then } = createBdd(test);
+const { Given, When, Then } = createBdd(test);
+
+Given("the viewport is {int} by {int} CSS pixels", async ({ page }, width: number, height: number) => {
+  await page.setViewportSize({ width, height });
+});
 
 const menuButton = (page: import("@playwright/test").Page) =>
   page.getByRole("button", { name: /^(open|close) menu$/i });
@@ -52,3 +56,14 @@ Then("focus is on the menu button", async ({ page }) => {
 Then("there is no menu button", async ({ page }) => {
   await expect(menuButton(page)).toBeHidden();
 });
+
+Then(
+  "the Get a quote button in the menu can be scrolled into view and is at least 44 pixels tall",
+  async ({ page }) => {
+    const cta = mobileMenu(page).getByRole("link", { name: /^get a quote$/i });
+    await cta.scrollIntoViewIfNeeded();
+    await expect(cta).toBeInViewport({ ratio: 1 });
+    const box = await cta.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  },
+);
