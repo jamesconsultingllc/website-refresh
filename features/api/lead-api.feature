@@ -19,33 +19,20 @@ Feature: Lead capture API
 
   Rule: Real prospects are captured exactly once
 
-    Scenario: A new prospect with a corporate email is captured and linked to a Company
+    Scenario: A new prospect with a corporate email is captured (HubSpot auto-creates and associates the company)
       Given HubSpot is configured and will accept the contact with id "111"
-      And HubSpot will not find an existing company by domain
-      And HubSpot will create a company and return id "222"
-      And HubSpot will accept the contact-to-company association
       When a visitor submits a valid lead with a corporate email and company name
       Then the response status is 200
-      And the JSON body reports the new contact id "111"
-      And the JSON body reports the linked company id "222"
-      And the JSON body reports deduped as false
+      And the JSON body is exactly an ok acknowledgement
+      And the API never calls any HubSpot /companies or /associations endpoints
 
-    Scenario: A returning prospect is treated as success, not as an error
+    Scenario: A returning prospect gets the same response as a new one, so the API can't be used to check who is in the CRM
       Given HubSpot is configured and will reject the contact as a duplicate of id "555"
       When a visitor re-submits the same lead
       Then the response status is 200
-      And the JSON body reports the new contact id "555"
-      And the JSON body reports deduped as true
-
-  Rule: Free-mail submissions don't pollute the company graph
-
-    Scenario: A gmail.com submitter creates a Company by name only, never by domain
-      Given HubSpot is configured and will accept the contact with id "111"
-      And HubSpot will create a company and return id "C-FREEMAIL"
-      And HubSpot will accept the contact-to-company association
-      When a visitor submits a valid lead from a free-mail provider
-      Then the API never calls the HubSpot company-search endpoint
-      And the Company POST body does not contain a "domain" property
+      And the JSON body is exactly an ok acknowledgement
+      And the response body must not contain the existing contact id "555"
+      And the existing contact is not modified
 
   Rule: Failures degrade gracefully without leaking PII
 
@@ -111,3 +98,40 @@ Feature: Lead capture API
       Then the response status is 200
       And the JSON body reports testMode as true
       And no outbound HubSpot call is made
+
+  Rule: Abuse is refused before it reaches HubSpot
+
+    Scenario: Another website can't submit the form for its visitors
+      Given HubSpot is configured
+      When a lead is posted from the origin "https://evil.test"
+      Then the response status is 403
+      And the JSON body reports the error as "forbidden_origin"
+      And no outbound HubSpot call is made
+
+    Scenario: A plain-text form post can't sneak past the CORS preflight
+      Given HubSpot is configured
+      When a lead is posted as "text/plain"
+      Then the response status is 415
+      And the JSON body reports the error as "unsupported_media_type"
+      And no outbound HubSpot call is made
+
+    Scenario: An oversized body is refused
+      Given HubSpot is configured
+      When a lead larger than 16 KB is posted
+      Then the response status is 413
+      And the JSON body reports the error as "payload_too_large"
+      And no outbound HubSpot call is made
+
+    Scenario: With Turnstile on, a submission without a passed challenge is refused
+      Given HubSpot and Turnstile are configured
+      When a visitor submits a valid lead without a Turnstile token
+      Then the response status is 403
+      And the JSON body reports the error as "captcha_failed"
+      And no outbound HubSpot call is made
+
+    Scenario: With Turnstile on, a verified visitor is captured
+      Given HubSpot and Turnstile are configured
+      And Turnstile will accept the token and HubSpot will accept the contact
+      When a visitor submits a valid lead with a Turnstile token
+      Then the response status is 200
+      And the token was checked with Cloudflare before HubSpot was called

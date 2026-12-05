@@ -238,10 +238,7 @@ describe("POST /api/lead — server configuration", () => {
   });
 
   it("trims whitespace-padded HubSpot tokens before sending to HubSpot", async () => {
-    queue(
-      { status: 201, _json: { id: "999" } },
-      { status: 200, _json: { results: [] } },
-    );
+    queue({ status: 201, _json: { id: "999" } });
     const res = await handler({
       request: mkReq({ ...VALID, company: undefined }),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "  padded-tkn\n" },
@@ -253,13 +250,8 @@ describe("POST /api/lead — server configuration", () => {
 });
 
 describe("POST /api/lead — happy path", () => {
-  it("creates a contact, links a company by domain, and returns ok=true with the new id", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                      // POST contacts
-      { status: 200, _json: { results: [] } },                    // companies search (no hit)
-      { status: 201, _json: { id: "222" } },                      // POST companies
-      { status: 204 },                                            // PUT v4 association
-    );
+  it("creates a contact and returns only ok=true, no record ids (HubSpot auto-creates+associates the company server-side)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
 
     const res = await handler({
       request: mkReq(VALID),
@@ -267,14 +259,12 @@ describe("POST /api/lead — happy path", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      id: "111",
-      companyId: "222",
-      deduped: false,
-    });
+    expect(await res.json()).toEqual({ ok: true });
 
-    // Contact create call -- only the allowlist should appear in `properties`.
+    // Exactly ONE upstream call — the contact create. No /companies/search,
+    // /companies POST, or v4 association PUT: HubSpot's built-in
+    // "Automatically create and associate companies" automation owns that.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const [contactsUrl, contactsInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(contactsUrl).toBe("https://api.hubapi.com/crm/v3/objects/contacts");
     expect(contactsInit.method).toBe("POST");
@@ -287,15 +277,6 @@ describe("POST /api/lead — happy path", () => {
       "lastname",
       "message",
     ]);
-
-    // v4 association call -- documented form with explicit HUBSPOT_DEFINED type id 1
-    // (Primary). Pinning the URL guards against regressions to the deprecated
-    // `/default/` shorthand or the singular `/contact/.../company/` form.
-    const [assocUrl, assocInit] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(assocUrl).toBe(
-      "https://api.hubapi.com/crm/v4/objects/contacts/111/associations/companies/222/1",
-    );
-    expect(assocInit.method).toBe("PUT");
   });
 
   it("ignores attacker-controlled extra fields (no spread of input into HubSpot properties)", async () => {
@@ -328,7 +309,7 @@ describe("POST /api/lead — happy path", () => {
 });
 
 describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
-  it("treats 409 as success, parses Existing ID, and reports deduped=true", async () => {
+  it("answers 409 exactly like a new contact: same body, no existing id, no further calls", async () => {
     queue(
       {
         status: 409,
@@ -338,7 +319,6 @@ describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
           category: "CONFLICT",
         },
       },
-      // No company provided in this test, so no company-link calls expected.
     );
 
     const res = await handler({
@@ -347,12 +327,13 @@ describe("POST /api/lead — HubSpot duplicate handling (409)", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      id: "7654321",
-      companyId: null,
-      deduped: true,
-    });
+    const raw = await res.text();
+    // Identical to the new-contact response, so the endpoint can't be used
+    // to check whether an email is already in the CRM.
+    expect(JSON.parse(raw)).toEqual({ ok: true });
+    expect(raw).not.toContain("7654321");
+    // Create-only: the existing record is never touched.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -382,38 +363,9 @@ describe("POST /api/lead — HubSpot upstream errors", () => {
   });
 });
 
-describe("POST /api/lead — company linking by email domain", () => {
-  it("creates a Company without a domain (and no domain search) when the email is on a free-mail provider (gmail.com)", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                   // contact
-      { status: 201, _json: { id: "C-FREEMAIL" } },            // company create (no search, no domain)
-      { status: 204 },                                         // associate
-    );
-
-    const res = await handler({
-      request: mkReq({ ...VALID, email: "ada@gmail.com" }),
-      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
-    });
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-FREEMAIL" });
-    // No /search call -- the function bypasses domain search for free-mail providers.
-    const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
-    expect(urls.some((u) => u.includes("/companies/search"))).toBe(false);
-    // The Company create call must NOT include a domain property (would otherwise pin gmail.com as a tenant).
-    const companyCreateCall = fetchMock.mock.calls.find((c) =>
-      (c as [string])[0].endsWith("/crm/v3/objects/companies"),
-    ) as [string, RequestInit];
-    const sentBody = JSON.parse(companyCreateCall[1].body as string) as { properties: Record<string, unknown> };
-    expect(sentBody.properties).not.toHaveProperty("domain");
-  });
-
-  it("re-uses an existing Company when domain search returns a hit", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                                      // contact
-      { status: 200, _json: { results: [{ id: "C-EXISTING" }] } },                // companies search hit
-      { status: 204 },                                                            // association
-    );
+describe("POST /api/lead — company creation/association is server-side", () => {
+  it("does NOT make any /companies/* or v4 /associations/* calls (HubSpot's automation handles it)", async () => {
+    queue({ status: 201, _json: { id: "111" } });
 
     const res = await handler({
       request: mkReq(VALID),
@@ -421,26 +373,301 @@ describe("POST /api/lead — company linking by email domain", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: "C-EXISTING" });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    // No POST /companies (creation) -- search hit, then associate only.
+    expect(await res.json()).toEqual({ ok: true });
+    // The function MUST NOT call any company-side HubSpot endpoints —
+    // we delegate that entirely to HubSpot's "Automatically create and
+    // associate companies with contacts" automation. Catching a
+    // regression here protects against silently re-introducing the race
+    // that produced duplicate companies in the canary suite.
     const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
-    expect(urls.some((u) => u.endsWith("/crm/v3/objects/companies") && !u.includes("search"))).toBe(false);
+    expect(urls.some((u) => u.includes("/companies"))).toBe(false);
+    expect(urls.some((u) => u.includes("/associations/"))).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
 
-  it("does NOT fail the lead submission when company-link calls fail", async () => {
-    queue(
-      { status: 201, _json: { id: "111" } },                              // contact OK
-      { status: 500, _json: {} },                                         // companies search fails
-      { status: 500, _json: {} },                                         // companies create fails
-    );
+describe("POST /api/lead — malformed-but-valid JSON bodies", () => {
+  // `null`, arrays and primitives all parse as JSON but are not an object of
+  // fields. They must be rejected like malformed JSON, not crash the handler
+  // with a TypeError (which would surface as a bare 500 without our headers).
+  for (const raw of ["null", "[]", "42", '"text"', "true"]) {
+    it(`rejects a JSON body of ${raw} with 400 + invalid_json`, async () => {
+      const res = await handler({ request: mkReq(raw), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_json" });
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe("POST /api/lead — HubSpot transport failures", () => {
+  it("returns 502 + upstream_error (with security headers) when the contact-create fetch rejects", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
 
     const res = await handler({
-      request: mkReq(VALID),
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "upstream_error" });
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("returns 502 + upstream_error when the contact-create call times out", async () => {
+    fetchMock.mockRejectedValueOnce(new DOMException("The operation timed out.", "TimeoutError"));
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "upstream_error" });
+  });
+
+  it("passes an abort signal to every HubSpot call so a hung upstream can't hold the request open", async () => {
+    queue({ status: 201, _json: { id: "111" } });
+
+    await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+
+    expect(fetchMock).toHaveBeenCalled();
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it("still returns 200 when HubSpot accepts the contact but the 2xx body is not JSON", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("<html>ok</html>", { status: 201 }));
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
       env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: null });
+    expect(await res.json()).toEqual({ ok: true });
+  });
+});
+
+describe("POST /api/lead — request gating (issue #93)", () => {
+  const env = { HUBSPOT_PRIVATE_APP_TOKEN: "t" };
+
+  it("rejects a cross-site Origin with 403 before reading the body", async () => {
+    const res = await handler({
+      request: mkReq(VALID, {
+        headers: { "Content-Type": "application/json", Origin: "https://evil.test" },
+      }),
+      env,
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden_origin" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a same-origin request", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, {
+        headers: { "Content-Type": "application/json", Origin: "https://example.test" },
+      }),
+      env,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ["text/plain", "text/plain;charset=UTF-8"],
+    ["form-encoded", "application/x-www-form-urlencoded"],
+    ["multipart", "multipart/form-data; boundary=x"],
+  ])("rejects a %s body with 415 (no CORS-preflight bypass)", async (_label, type) => {
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": type } }),
+      env,
+    });
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: "unsupported_media_type" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts application/json with a charset parameter", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json; charset=utf-8" } }),
+      env,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a body over 16 KB with 413", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, padding: "x".repeat(17 * 1024) }),
+      env,
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "payload_too_large" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stops reading a chunked body as soon as it passes 16 KB", async () => {
+    let pulls = 0;
+    const chunk = new TextEncoder().encode("x".repeat(4096));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(chunk); // endless: only the cap stops it
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(413);
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("answers a body stream error with 400 instead of throwing", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("client went away"));
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_json" });
+  });
+
+  it("rejects an oversized body even when Content-Length understates it", async () => {
+    const res = await handler({
+      request: mkReq(
+        { ...VALID, padding: "x".repeat(17 * 1024) },
+        { headers: { "Content-Type": "application/json", "Content-Length": "10" } },
+      ),
+      env,
+    });
+    expect(res.status).toBe(413);
+  });
+});
+
+describe("POST /api/lead — Turnstile (issue #93)", () => {
+  const env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "ts-secret" };
+  const siteverify = (success: boolean, extra: Record<string, unknown> = {}) => ({
+    status: 200,
+    _json: { success, action: "contact", hostname: "example.test", ...extra },
+  });
+
+  it("is not enforced when TURNSTILE_SECRET_KEY is unset", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a submission without a token, without calling siteverify or HubSpot", async () => {
+    const res = await handler({ request: mkReq(VALID), env });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("verifies the token with siteverify and then creates the contact", async () => {
+    queue(siteverify(true), { status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(
+        { ...VALID, turnstileToken: "tok" },
+        { headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.9" } },
+      ),
+      env,
+    });
+    expect(res.status).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    const form = init.body as FormData;
+    expect(form.get("secret")).toBe("ts-secret");
+    expect(form.get("response")).toBe("tok");
+    expect(form.get("remoteip")).toBe("203.0.113.9");
+    // The token is never forwarded to HubSpot.
+    const [, hsInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(hsInit.body as string).properties).not.toHaveProperty("turnstileToken");
+  });
+
+  it("rejects a token siteverify refuses", async () => {
+    queue(siteverify(false));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "bad" }), env });
+    expect(res.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["issued for another action", { action: "signup" }],
+    ["with no action", { action: undefined }],
+    ["solved on another hostname", { hostname: "evil.example" }],
+    ["with no hostname", { hostname: undefined }],
+  ])("rejects a token %s", async (_label, extra) => {
+    queue(siteverify(true, extra));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "tok" }), env });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // HubSpot never called
+  });
+
+  it("accepts a hostname listed in TURNSTILE_HOSTNAMES", async () => {
+    queue(siteverify(true, { hostname: "www.example.com" }), { status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "example.com, WWW.example.com" },
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not accept the request's own hostname when TURNSTILE_HOSTNAMES is set", async () => {
+    queue(siteverify(true));
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "www.example.com" },
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("fails closed when siteverify is unreachable", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("network"));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "tok" }), env });
+    expect(res.status).toBe(403);
+  });
+
+  it("lets the canary skip Turnstile with a matching X-Canary-Auth header", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json", "X-Canary-Auth": "c-tok" } }),
+      env: { ...env, CANARY_BYPASS_TOKEN: "c-tok" },
+    });
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0] as [string])[0]).toContain("api.hubapi.com");
+  });
+
+  it.each([
+    ["a wrong canary header", { CANARY_BYPASS_TOKEN: "c-tok" }, "nope"],
+    ["a canary header when no bypass token is configured", {}, "c-tok"],
+    ["a blank canary header against a blank bypass token", { CANARY_BYPASS_TOKEN: " " }, " "],
+  ])("still requires Turnstile with %s", async (_label, extraEnv, header) => {
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json", "X-Canary-Auth": header } }),
+      env: { ...env, ...extraEnv },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
   });
 });

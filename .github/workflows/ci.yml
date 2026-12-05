@@ -42,6 +42,12 @@ name: CI / Deploy
 # Required GitHub environment variables (per env: dev/staging/prod):
 #   VITE_SITE_URL            — public site URL for that environment
 #
+# Turnstile site key (public): the preview and deploy builds bake in the
+# key of the site's widget. A REPOSITORY variable VITE_TURNSTILE_SITE_KEY
+# overrides it (not environment-scoped: the PR-preview build job has no
+# environment). The local/mocked-E2E build gets no key, so no widget. Pair
+# it with the TURNSTILE_SECRET_KEY Pages secret.
+#
 # Optional GitHub environment variables:
 #   E2E_BASE_URL             — Human-facing URL for that environment. NOT
 #                              consumed by this workflow (the deployed-E2E
@@ -122,11 +128,11 @@ jobs:
       # dorny/test-reporter creates a check run with the Vitest results.
       checks: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
@@ -169,21 +175,21 @@ jobs:
     name: E2E · Mocked (PR feedback)
     if: github.event.action != 'closed'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         id: pw-cache
         with:
           path: ~/.cache/ms-playwright
@@ -249,13 +255,13 @@ jobs:
       group: pages-preview-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
@@ -278,6 +284,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ steps.alias.outputs.url }}
           VITE_ROBOTS: noindex, nofollow
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '0x4AAAAAAGhjw92czcK8xNf0' }}
         run: npm run build
 
       # Stamp preview build with current SHA. On `pull_request` events,
@@ -292,7 +299,7 @@ jobs:
 
       - name: Deploy to Cloudflare Pages
         id: deploy
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -477,12 +484,18 @@ jobs:
         # rollback would target the wrong branch's history. Enforce the
         # mapping so the rest of the pipeline can rely on `github.ref_name`
         # being the correct Pages branch for `target`.
+        # Expressions go through env, not inline in the script, so a ref
+        # containing shell metacharacters can't inject commands.
+        env:
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          TARGET_INPUT: ${{ inputs.target_env }}
         run: |
           set -euo pipefail
-          ref='${{ github.ref }}'
-          event='${{ github.event_name }}'
+          ref="$REF"
+          event="$EVENT"
           if [ "$event" = "workflow_dispatch" ]; then
-            target='${{ inputs.target_env }}'
+            target="$TARGET_INPUT"
             case "$target" in
               prod)
                 [ "$ref" = "refs/heads/main" ] || {
@@ -518,11 +531,11 @@ jobs:
       new_deployment_url: ${{ steps.deploy.outputs['deployment-url'] }}
       previous_deployment_id: ${{ steps.prev.outputs.id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
@@ -584,6 +597,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
           VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '0x4AAAAAAGhjw92czcK8xNf0' }}
         run: npm run build
 
       # Stamp the build artifact with the current commit SHA so the post-deploy
@@ -598,7 +612,7 @@ jobs:
 
       - name: Deploy to Cloudflare Pages
         id: deploy
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -610,7 +624,7 @@ jobs:
   e2e-deployed:
     name: E2E · Live deployed URL
     needs: [resolve-env, deploy]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ needs.resolve-env.outputs.target }}
     timeout-minutes: 15
     outputs:
@@ -623,17 +637,17 @@ jobs:
       # than `needs.e2e-deployed.result == 'failure'` for that reason.
       playwright_failed: ${{ steps.pw-outcome.outputs.failed }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         id: pw-cache
         with:
           path: ~/.cache/ms-playwright

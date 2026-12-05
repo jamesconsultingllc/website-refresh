@@ -225,67 +225,93 @@ Then(
   "the company exists in HubSpot with the canary domain",
   async ({ canary }: { canary: CanaryState }) => {
     expect(canary.companyDomain).toBeTruthy();
-    // Same eventual-consistency story as the contact search.
+    expect(canary.contactId).toBeTruthy();
+
+    // Company creation + association is owned by HubSpot's built-in
+    // "Automatically create and associate companies with contacts"
+    // automation. The Pages Function only creates the contact; HubSpot
+    // derives the company from the contact's email domain server-side
+    // and writes the association on its own.
+    //
+    // Resolution path: list the contact's associated companies (v4),
+    // pick the one HubSpot auto-created, then read it back via the v3
+    // single-object read and verify its domain matches our synthetic
+    // canary subdomain. We deliberately do NOT search by domain — the
+    // search index is eventually-consistent and was the source of the
+    // previous flake.
+    //
+    // The v4 associations endpoint and the v3 object read are far more
+    // consistent than the search index, but the auto-create+associate
+    // automation is itself asynchronous (it fires after the contact is
+    // created and can take a moment to land), so we still poll the
+    // associations call below until it returns the auto-created company
+    // — or give up after the retry budget.
     let lastStatus = 0;
     let lastBody = "";
-    let found: { id?: string; properties?: { domain?: string; name?: string } } | undefined;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    let resolvedCompanyId: string | null = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
       const res = await fetch(
-        "https://api.hubapi.com/crm/v3/objects/companies/search",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${HUBSPOT_TOKEN!}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            filterGroups: [
-              {
-                filters: [
-                  {
-                    propertyName: "domain",
-                    operator: "EQ",
-                    value: canary.companyDomain!.toLowerCase(),
-                  },
-                ],
-              },
-            ],
-            properties: ["domain", "name"],
-            limit: 1,
-          }),
-        },
+        `https://api.hubapi.com/crm/v4/objects/contacts/${encodeURIComponent(canary.contactId!)}` +
+          `/associations/companies`,
+        { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN!}` } },
       );
       lastStatus = res.status;
       const text = await res.text();
       lastBody = text.slice(0, 400);
       if (res.status === 200) {
         const json = JSON.parse(text) as {
-          total?: number;
-          results?: { id?: string; properties?: { domain?: string; name?: string } }[];
+          results?: { toObjectId?: number | string }[];
         };
-        if ((json.total ?? 0) >= 1 && json.results?.[0]) {
-          found = json.results[0];
+        const ids = (json.results ?? [])
+          .map((r) => (r.toObjectId !== undefined ? String(r.toObjectId) : null))
+          .filter((v): v is string => !!v);
+        if (ids.length > 0) {
+          resolvedCompanyId = ids[0];
           break;
         }
       }
       console.log(
-        `[canary] HubSpot company search attempt ${attempt + 1} status=${lastStatus} bodySnippet=${lastBody}`,
+        `[canary] HubSpot contact->companies association attempt ${attempt + 1} ` +
+          `status=${lastStatus} bodySnippet=${lastBody}`,
       );
       await new Promise((r) => setTimeout(r, 2_000));
     }
     expect(
       lastStatus,
-      `HubSpot company search returned ${lastStatus}: ${lastBody}`,
+      `HubSpot association list returned ${lastStatus}: ${lastBody}`,
     ).toBe(200);
     expect(
-      found,
-      `HubSpot did not return a company for ${canary.companyDomain} after retries; last body: ${lastBody}`,
+      resolvedCompanyId,
+      `HubSpot did not auto-associate any company to contact ${canary.contactId} ` +
+        `after retries; last body: ${lastBody}`,
     ).toBeTruthy();
-    expect(found?.properties?.domain?.toLowerCase()).toBe(
+    // Save the id before the confirming read below, so teardown can still
+    // archive the company (after its own direct domain check) if that read
+    // fails.
+    canary.candidateCompanyId = resolvedCompanyId!;
+
+    // Read the resolved company and verify its domain matches the
+    // synthetic canary subdomain. The properties read endpoint is
+    // immediately consistent, so a single call is enough.
+    const compRes = await fetch(
+      `https://api.hubapi.com/crm/v3/objects/companies/${encodeURIComponent(
+        resolvedCompanyId!,
+      )}?properties=domain,name`,
+      { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN!}` } },
+    );
+    const compText = await compRes.text();
+    expect(
+      compRes.status,
+      `HubSpot company read returned ${compRes.status}: ${compText.slice(0, 400)}`,
+    ).toBe(200);
+    const compJson = JSON.parse(compText) as {
+      id?: string;
+      properties?: { domain?: string; name?: string };
+    };
+    expect(compJson.properties?.domain?.toLowerCase()).toBe(
       canary.companyDomain!.toLowerCase(),
     );
-    expect(found?.properties?.name).toBe(canary.companyName);
-    if (found?.id) canary.companyId = found.id;
+    canary.companyId = resolvedCompanyId!;
   },
 );
 

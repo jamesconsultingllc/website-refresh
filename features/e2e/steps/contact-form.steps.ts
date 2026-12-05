@@ -127,7 +127,7 @@ Given("the lead endpoint will return ok", async ({ page, apiCalls }) => {
       // Mirror what we fulfill so the response-assertion step can verify a
       // consistent shape in local mode too. Otherwise the assertion is
       // useDeployed-only and silently degrades to `expect(undefined)`.
-      const localBody = { ok: true, id: "111", deduped: false, companyId: null };
+      const localBody = { ok: true };
       call.responseStatus = 200;
       call.responseBody = localBody;
       await route.fulfill({
@@ -279,7 +279,12 @@ Then("the form shows a success confirmation", async ({ page }) => {
 });
 
 Then('a destructive toast mentions {string}', async ({ page }, supportEmail: string) => {
-  await expect(page.getByText(new RegExp(supportEmail.replace(/\./g, "\\."), "i"))).toBeVisible({
+  // Scope to the toast viewport (an ARIA region named "Notifications ...").
+  // Radix Toast also briefly mirrors the text into a visually-hidden
+  // role="status" announcer portalled to <body>, so an unscoped getByText
+  // would match twice and trip strict mode.
+  const toasts = page.getByRole("region", { name: /notifications/i });
+  await expect(toasts.getByText(new RegExp(supportEmail.replace(/\./g, "\\."), "i"))).toBeVisible({
     timeout: 5_000,
   });
 });

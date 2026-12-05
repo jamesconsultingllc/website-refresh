@@ -1,13 +1,15 @@
-import { useState, cloneElement, isValidElement } from "react";
+import { useState, useRef, useEffect, cloneElement, isValidElement } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { z } from "zod";
-import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
+import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin, Menu, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
+import { Turnstile, type TurnstileHandle } from "@/components/Turnstile";
+import { TURNSTILE_SITE_KEY } from "@/lib/turnstile";
 import logo from "@/assets/jc-logo.png";
 import markMurrayPhoto from "@/assets/testimonials/mark_murray.jpg";
 import christineJamesPhoto from "@/assets/testimonials/christine_james.jpg";
@@ -46,7 +48,7 @@ const Index = () => {
     <div className="min-h-dvh bg-background text-foreground">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-100 focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       >
         {t("skipLink")}
       </a>
@@ -63,8 +65,36 @@ const Index = () => {
   );
 };
 
+// Section links shared by the desktop nav and the mobile menu, so the two
+// can't drift apart.
+const NAV_LINKS = [
+  { href: "#services", key: "nav.services" },
+  { href: "#trust", key: "nav.whyUs" },
+  { href: "#testimonials", key: "nav.testimonials" },
+  { href: "#contact", key: "nav.contact" },
+] as const;
+
 const Nav = () => {
   const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  // Escape closes the menu and returns focus to the toggle, so keyboard
+  // users aren't left on a link that just disappeared.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        toggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
+
+  const closeMenu = () => setMenuOpen(false);
+
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
       <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
@@ -72,16 +102,52 @@ const Nav = () => {
           <img src={logo} alt={t("nav.logoAlt")} className="h-9 w-9 object-contain" />
           <span className="font-semibold tracking-tight">{t("nav.brand")}</span>
         </a>
-        <nav className="hidden md:flex items-center gap-8 text-sm text-muted-foreground">
-          <a href="#services" className="hover:text-foreground transition-colors">{t("nav.services")}</a>
-          <a href="#trust" className="hover:text-foreground transition-colors">{t("nav.whyUs")}</a>
-          <a href="#testimonials" className="hover:text-foreground transition-colors">{t("nav.testimonials")}</a>
-          <a href="#contact" className="hover:text-foreground transition-colors">{t("nav.contact")}</a>
+        <nav aria-label={t("nav.label")} className="hidden md:flex items-center gap-8 text-sm text-muted-foreground">
+          {NAV_LINKS.map(({ href, key }) => (
+            <a key={href} href={href} className="hover:text-foreground transition-colors">{t(key)}</a>
+          ))}
           <Button asChild size="sm" className="rounded-full bg-foreground text-background hover:bg-foreground/85">
             <a href="#contact">{t("nav.getQuote")}</a>
           </Button>
         </nav>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="md:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-foreground hover:bg-muted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          aria-expanded={menuOpen}
+          aria-controls="mobile-menu"
+          aria-label={menuOpen ? t("nav.closeMenu") : t("nav.openMenu")}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {menuOpen ? <X className="h-6 w-6" aria-hidden="true" /> : <Menu className="h-6 w-6" aria-hidden="true" />}
+        </button>
       </div>
+      {menuOpen && (
+        <nav
+          id="mobile-menu"
+          aria-label={t("nav.label")}
+          // Capped to the space under the 64px header and scrollable, so the
+          // CTA stays reachable on short (e.g. landscape phone) screens.
+          className="md:hidden max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-border bg-background px-6 pb-6 pt-2"
+        >
+          <ul className="flex flex-col">
+            {NAV_LINKS.map(({ href, key }) => (
+              <li key={href}>
+                <a
+                  href={href}
+                  onClick={closeMenu}
+                  className="block py-3 text-base text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {t(key)}
+                </a>
+              </li>
+            ))}
+          </ul>
+          <Button asChild size="lg" className="mt-4 w-full rounded-full bg-foreground text-background hover:bg-foreground/85">
+            <a href="#contact" onClick={closeMenu}>{t("nav.getQuote")}</a>
+          </Button>
+        </nav>
+      )}
     </header>
   );
 };
@@ -89,7 +155,7 @@ const Nav = () => {
 const Hero = () => {
   const { t } = useTranslation();
   return (
-    <section id="top" className="px-6 py-20 lg:py-28 max-w-6xl mx-auto grid grid-cols-12 gap-10 items-center">
+    <section id="top" className="px-6 py-20 lg:py-28 max-w-6xl mx-auto grid grid-cols-12 gap-y-10 lg:gap-x-10 items-center">
       <div className="col-span-12 lg:col-span-7">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent text-accent-foreground text-xs font-medium mb-5">
           <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
@@ -157,7 +223,7 @@ const TrustBar = () => {
   const { t } = useTranslation();
   return (
     <section id="trust" className="px-6 py-16 bg-secondary/60 border-y border-border">
-      <div className="max-w-6xl mx-auto grid grid-cols-12 gap-10 items-center">
+      <div className="max-w-6xl mx-auto grid grid-cols-12 gap-y-10 lg:gap-x-10 items-center">
         <div className="col-span-12 lg:col-span-5">
           <div className="flex items-center gap-2 mb-3">
             {[1, 2, 3, 4, 5].map((n) => (
@@ -238,6 +304,7 @@ const Contact = () => {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const turnstileRef = useRef<TurnstileHandle>(null);
 
   // Schema is built inside the component so error messages can be translated.
   // Zod messages are returned as keys; the UI translates them at render time.
@@ -262,7 +329,7 @@ const Contact = () => {
 
     const parsed = leadSchema.safeParse(raw);
     if (!parsed.success) {
-      const flat = parsed.error.flatten().fieldErrors;
+      const flat = z.flattenError(parsed.error).fieldErrors;
       const next: Record<string, string> = {};
       for (const [k, v] of Object.entries(flat)) if (v && v[0]) next[k] = t(v[0]);
       setErrors(next);
@@ -271,11 +338,15 @@ const Contact = () => {
     setErrors({});
     setSubmitting(true);
 
+    // Turnstile writes its token into this hidden field. Sent as-is: the
+    // server decides whether a token is required.
+    const turnstileToken = String(fd.get("cf-turnstile-response") ?? "");
+
     try {
       const res = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify(turnstileToken ? { ...parsed.data, turnstileToken } : parsed.data),
       });
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       setDone(true);
@@ -290,12 +361,14 @@ const Contact = () => {
       });
     } finally {
       setSubmitting(false);
+      // Tokens are single-use; get a fresh one in case the visitor retries.
+      turnstileRef.current?.reset();
     }
   };
 
   return (
     <section id="contact" className="px-6 py-20 max-w-6xl mx-auto">
-      <div className="grid grid-cols-12 gap-10 items-start">
+      <div className="grid grid-cols-12 gap-y-10 lg:gap-x-10 items-start">
         <div className="col-span-12 lg:col-span-5">
           <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground mb-2">{t("contact.eyebrow")}</p>
           <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">
@@ -341,6 +414,7 @@ const Contact = () => {
               <Field id="message" label={t("contact.fields.message")} optional error={errors.message}>
                 <Textarea id="message" name="message" rows={4} placeholder={t("contact.fields.messagePlaceholder")} />
               </Field>
+              {TURNSTILE_SITE_KEY && <Turnstile ref={turnstileRef} siteKey={TURNSTILE_SITE_KEY} />}
               <Button
                 type="submit"
                 size="lg"
@@ -454,7 +528,7 @@ const Footer = () => {
                   rel="noopener noreferrer"
                   aria-label={t("footer.socialLinkAria", { name })}
                   style={{ ["--c" as string]: color }}
-                  className="inline-flex size-9 items-center justify-center rounded-full border border-[var(--c)] bg-[var(--c)] text-white transition-colors hover:bg-white hover:text-[var(--c)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c)]"
+                  className="inline-flex size-9 items-center justify-center rounded-full border border-(--c) bg-(--c) text-white transition-colors hover:bg-white hover:text-(--c) focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--c)"
                 >
                   <Icon aria-hidden="true" className="size-4" />
                 </a>

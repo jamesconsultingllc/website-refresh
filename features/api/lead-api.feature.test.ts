@@ -10,7 +10,11 @@ import { expect, vi } from "vitest";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { onRequestPost } from "../../functions/api/lead";
 
-type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string; E2E_TEST_MODE_TOKEN?: string };
+type Env = {
+  HUBSPOT_PRIVATE_APP_TOKEN?: string;
+  E2E_TEST_MODE_TOKEN?: string;
+  TURNSTILE_SECRET_KEY?: string;
+};
 type Ctx = { env: Env; request: Request };
 type Handler = (ctx: Ctx) => Promise<Response>;
 const handler = onRequestPost as unknown as Handler;
@@ -127,22 +131,13 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
 
   Rule("Real prospects are captured exactly once", ({ RuleScenario }) => {
     RuleScenario(
-      "A new prospect with a corporate email is captured and linked to a Company",
+      "A new prospect with a corporate email is captured (HubSpot auto-creates and associates the company)",
       ({ Given, And, When, Then }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean; companyId: string | null };
+        let body: unknown;
 
         Given('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
           queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will not find an existing company by domain", () => {
-          queue({ status: 200, _json: { results: [] } });
-        });
-        And('HubSpot will create a company and return id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will accept the contact-to-company association", () => {
-          queue({ status: 204 });
         });
         When("a visitor submits a valid lead with a corporate email and company name", async () => {
           res = await handler({
@@ -154,23 +149,29 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And('the JSON body reports the new contact id {string}', (_ctx, id: string) => {
-          expect(body.id).toBe(id);
+        And("the JSON body is exactly an ok acknowledgement", () => {
+          expect(body).toEqual({ ok: true });
         });
-        And('the JSON body reports the linked company id {string}', (_ctx, id: string) => {
-          expect(body.companyId).toBe(id);
-        });
-        And("the JSON body reports deduped as false", () => {
-          expect(body.deduped).toBe(false);
+        And("the API never calls any HubSpot /companies or /associations endpoints", () => {
+          // Company creation + contact↔company association is delegated to
+          // HubSpot's "Automatically create and associate companies" automation,
+          // so this Pages Function MUST NOT call those endpoints itself.
+          // Catching a regression here protects against re-introducing the
+          // race that produced duplicate companies in the canary suite.
+          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
+          expect(urls.some((u: string) => u.includes("/companies"))).toBe(false);
+          expect(urls.some((u: string) => u.includes("/associations/"))).toBe(false);
+          expect(fetchMock).toHaveBeenCalledTimes(1);
         });
       },
     );
 
     RuleScenario(
-      "A returning prospect is treated as success, not as an error",
+      "A returning prospect gets the same response as a new one, so the API can't be used to check who is in the CRM",
       ({ Given, When, Then, And }) => {
         let res: Response;
-        let body: { ok: boolean; id: string; deduped: boolean; companyId: string | null };
+        let body: unknown;
+        let raw: string;
 
         Given('HubSpot is configured and will reject the contact as a duplicate of id {string}', (_ctx, id: string) => {
           queue({
@@ -183,54 +184,24 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
             request: mkReq({ ...VALID, company: undefined }),
             env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
           });
-          body = (await res.json()) as typeof body;
+          raw = await res.text();
+          body = JSON.parse(raw);
         });
         Then("the response status is {int}", (_ctx, status: number) => {
           expect(res.status).toBe(status);
         });
-        And('the JSON body reports the new contact id {string}', (_ctx, id: string) => {
-          expect(body.id).toBe(id);
+        And("the JSON body is exactly an ok acknowledgement", () => {
+          expect(body).toEqual({ ok: true });
         });
-        And("the JSON body reports deduped as true", () => {
-          expect(body.deduped).toBe(true);
+        And('the response body must not contain the existing contact id {string}', (_ctx, id: string) => {
+          expect(raw).not.toContain(id);
         });
-      },
-    );
-  });
-
-  Rule("Free-mail submissions don't pollute the company graph", ({ RuleScenario }) => {
-    RuleScenario(
-      "A gmail.com submitter creates a Company by name only, never by domain",
-      ({ Given, And, When, Then }) => {
-        Given('HubSpot is configured and will accept the contact with id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And('HubSpot will create a company and return id {string}', (_ctx, id: string) => {
-          queue({ status: 201, _json: { id } });
-        });
-        And("HubSpot will accept the contact-to-company association", () => {
-          queue({ status: 204 });
-        });
-        When("a visitor submits a valid lead from a free-mail provider", async () => {
-          const res = await handler({
-            request: mkReq({ ...VALID, email: "ada@gmail.com" }),
-            env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
-          });
-          expect(res.status).toBe(200);
-        });
-        Then("the API never calls the HubSpot company-search endpoint", () => {
-          const urls = fetchMock.mock.calls.map((c: [string]) => c[0] as string);
-          expect(urls.some((u: string) => u.includes("/companies/search"))).toBe(false);
-        });
-        And('the Company POST body does not contain a {string} property', (_ctx, key: string) => {
-          const companyCall = fetchMock.mock.calls.find((c: [string]) =>
-            (c[0] as string).endsWith("/crm/v3/objects/companies"),
-          ) as [string, RequestInit] | undefined;
-          expect(companyCall).toBeDefined();
-          const sent = JSON.parse(companyCall![1].body as string) as {
-            properties: Record<string, unknown>;
-          };
-          expect(sent.properties).not.toHaveProperty(key);
+        And("the existing contact is not modified", () => {
+          // Only the single create attempt; no PATCH/upsert/association call
+          // against the record HubSpot reported as existing.
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+          expect(init.method).toBe("POST");
         });
       },
     );
@@ -499,5 +470,117 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
       },
     );
+  });
+  Rule("Abuse is refused before it reaches HubSpot", ({ RuleScenario }) => {
+    const post = (body: string, headers: Record<string, string>): Request =>
+      new Request("https://example.test/api/lead", { method: "POST", headers, body });
+
+    RuleScenario("Another website can't submit the form for its visitors", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead is posted from the origin {string}", async (_ctx, origin: string) => {
+        res = await handler({
+          request: post(JSON.stringify(VALID), { "content-type": "application/json", origin }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario("A plain-text form post can't sneak past the CORS preflight", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead is posted as {string}", async (_ctx, type: string) => {
+        res = await handler({
+          request: post(JSON.stringify(VALID), { "content-type": type, origin: "https://example.test" }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario("An oversized body is refused", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead larger than 16 KB is posted", async () => {
+        res = await handler({
+          request: mkReq({ ...VALID, message: "x".repeat(17 * 1024) }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario(
+      "With Turnstile on, a submission without a passed challenge is refused",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        Given("HubSpot and Turnstile are configured", () => {});
+        When("a visitor submits a valid lead without a Turnstile token", async () => {
+          res = await handler({
+            request: mkReq(VALID),
+            env: { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "s" },
+          });
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+      },
+    );
+
+    RuleScenario("With Turnstile on, a verified visitor is captured", ({ Given, And, When, Then }) => {
+      let res: Response;
+      Given("HubSpot and Turnstile are configured", () => {});
+      And("Turnstile will accept the token and HubSpot will accept the contact", () => {
+        queue(
+          { status: 200, _json: { success: true, action: "contact", hostname: "example.test" } },
+          { status: 201, _json: { id: "1" } },
+        );
+      });
+      When("a visitor submits a valid lead with a Turnstile token", async () => {
+        res = await handler({
+          request: mkReq({ ...VALID, turnstileToken: "tok" }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "s" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the token was checked with Cloudflare before HubSpot was called", () => {
+        const urls = fetchMock.mock.calls.map((c: [string]) => c[0]);
+        expect(urls[0]).toContain("challenges.cloudflare.com/turnstile");
+        expect(urls[1]).toContain("api.hubapi.com");
+      });
+    });
   });
 });

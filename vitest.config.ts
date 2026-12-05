@@ -8,6 +8,11 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // Vitest 5 defaults clearMocks to true, which wipes mock.calls before
+    // every test. In the vitest-cucumber suites each Gherkin step is its own
+    // test, so a Then step asserting on calls made in the When step would see
+    // nothing. The suites reset their own mocks per scenario instead.
+    clearMocks: false,
     include: [
       "src/**/*.{test,spec}.{ts,tsx}",
       "functions/**/*.{test,spec}.{ts,tsx}",

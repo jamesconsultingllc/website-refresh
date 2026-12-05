@@ -1,14 +1,26 @@
 /**
  * Cloudflare Pages Function — receives lead-form submissions from the homepage
- * and creates a HubSpot CRM contact (and optionally a Company link) via the
- * v3/v4 APIs. Lives at the same origin as the static site, so no CORS.
+ * and creates a HubSpot CRM contact via the v3 API. Lives at the same origin
+ * as the static site, so no CORS.
  *
- * Endpoint: POST /api/lead   { firstname, lastname, email, company?, message? }
+ * Endpoint: POST /api/lead   { firstname, lastname, email, company?, message?, turnstileToken? }
+ *
+ * Abuse protection, in order: cross-site Origin → 403, non-JSON → 415,
+ * body over 16 KB → 413, then (when TURNSTILE_SECRET_KEY is set) a
+ * Turnstile check → 403 captcha_failed. Per-IP rate limiting is a Cloudflare
+ * WAF rule on /api/lead (see README), not code here.
+ *
+ * Company creation + contact↔company association is delegated to HubSpot's
+ * built-in "Automatically create and associate companies with contacts"
+ * setting (Settings → Objects → Companies → Automation). HubSpot derives the
+ * company from the contact's email domain on the server side, which avoids
+ * the race we used to hit when this function tried to create+associate
+ * concurrently with HubSpot's own automation. Free-mail / personal-email
+ * domains are excluded by HubSpot's automation, so we don't need a
+ * client-side allowlist anymore.
  *
  * Required HubSpot scopes on the Service Key / Private App token:
  *   - crm.objects.contacts.write   (always)
- *   - crm.objects.companies.read   (search company by email domain)
- *   - crm.objects.companies.write  (create + associate company)
  *
  * Per-environment secret:
  *   wrangler pages secret put HUBSPOT_PRIVATE_APP_TOKEN --project-name=jc-website
@@ -40,6 +52,20 @@ interface Env {
   // string (the value is trimmed and length-checked before any comparison
   // runs). Treat that as the safe default for production.
   E2E_TEST_MODE_TOKEN?: string;
+  // Cloudflare Turnstile secret. When set (non-blank), every real submission
+  // must carry a `turnstileToken` that Turnstile's siteverify accepts;
+  // otherwise 403 `captcha_failed`. Unset disables the check, so the secret
+  // can be rolled out after the widget's site key is live.
+  TURNSTILE_SECRET_KEY?: string;
+  // Optional comma-separated hostnames a Turnstile token may have been solved
+  // on. Unset: only the hostname serving this request (the form is
+  // same-origin, so that covers production and every preview).
+  TURNSTILE_HOSTNAMES?: string;
+  // Shared secret the scheduled canary sends as `X-Canary-Auth` (the same
+  // value the Cloudflare WAF skip rule matches). A matching header skips the
+  // Turnstile check only, because a headless browser can't reliably pass the
+  // challenge. Unset or blank disables the bypass.
+  CANARY_BYPASS_TOKEN?: string;
 }
 
 interface LeadBody {
@@ -48,6 +74,7 @@ interface LeadBody {
   email?: unknown;
   company?: unknown;
   message?: unknown;
+  turnstileToken?: unknown;
 }
 
 // Strict, narrow validators. We deliberately avoid `any` and never spread
@@ -113,151 +140,110 @@ function securityHeaders(): HeadersInit {
   };
 }
 
-// Common free-mail domains. Used so we don't create a HubSpot Company keyed
-// on `gmail.com` (which would then swallow every gmail submitter).
-const FREEMAIL_DOMAINS = new Set<string>([
-  "gmail.com",
-  "googlemail.com",
-  "yahoo.com",
-  "ymail.com",
-  "hotmail.com",
-  "outlook.com",
-  "live.com",
-  "msn.com",
-  "icloud.com",
-  "me.com",
-  "mac.com",
-  "aol.com",
-  "proton.me",
-  "protonmail.com",
-  "pm.me",
-  "gmx.com",
-  "gmx.net",
-  "mail.com",
-  "yandex.com",
-  "yandex.ru",
-  "zoho.com",
-  "fastmail.com",
-  "tutanota.com",
-  "tuta.io",
-]);
-
-function emailDomain(email: string): string | null {
-  const at = email.lastIndexOf("@");
-  if (at < 0 || at === email.length - 1) return null;
-  return email.slice(at + 1).toLowerCase();
-}
-
 const HUBSPOT_BASE = "https://api.hubapi.com";
 
-async function searchCompanyByDomain(token: string, domain: string): Promise<string | null> {
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies/search`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      filterGroups: [
-        { filters: [{ propertyName: "domain", operator: "EQ", value: domain }] },
-      ],
-      properties: ["domain", "name"],
-      limit: 1,
-    }),
-  });
-  if (!res.ok) {
-    console.error("Company search failed", { status: res.status });
-    return null;
-  }
-  const data = (await res.json()) as { results?: Array<{ id?: string }> };
-  return data.results?.[0]?.id ?? null;
-}
+/**
+ * Per-call timeout for HubSpot requests. Without it a hung upstream holds the
+ * visitor's request (and the Worker invocation) open until the platform kills
+ * it. 8s comfortably covers HubSpot's normal latency.
+ */
+const HUBSPOT_TIMEOUT_MS = 8_000;
 
-async function createCompany(
-  token: string,
-  name: string,
-  domain: string | null,
-): Promise<string | null> {
-  const properties: Record<string, string> = { name };
-  if (domain) properties.domain = domain;
+/** fetch() against HubSpot with a timeout signal attached. Rejects on network
+ * failure or timeout (a DOMException named "TimeoutError"). */
+const hubspotFetch = (url: string, init: RequestInit): Promise<Response> =>
+  fetch(url, { ...init, signal: AbortSignal.timeout(HUBSPOT_TIMEOUT_MS) });
 
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ properties }),
-  });
+/** Largest request body accepted. The biggest valid payload (all fields at
+ * their caps, multi-byte characters) is well under this. */
+const MAX_BODY_BYTES = 16 * 1024;
 
-  // Race / concurrent submission for the same domain — fall back to search.
-  if (res.status === 409 && domain) {
-    return await searchCompanyByDomain(token, domain);
-  }
-  if (!res.ok) {
-    console.error("Company create failed", { status: res.status, hasDomain: !!domain });
-    return null;
-  }
-  const data = (await res.json()) as { id?: string };
-  return data.id ?? null;
-}
+const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+/** Must match the `action` the contact form's widget renders with
+ * (src/lib/turnstile.ts), so a token issued for another form is refused. */
+const TURNSTILE_ACTION = "contact";
+const TURNSTILE_TIMEOUT_MS = 10_000;
 
-async function associateContactToCompany(
-  token: string,
-  contactId: string,
-  companyId: string,
-): Promise<boolean> {
-  // v4 association endpoint with an explicit HUBSPOT_DEFINED type id.
-  //   PUT /crm/v4/objects/contacts/{contactId}/associations/companies/{companyId}/{typeId}
-  // - Object type segments are PLURAL (`contacts`/`companies`); singular 404s.
-  // - typeId 1 = "Primary" company (the contact's main employer; sets
-  //   `associatedcompanyid`). The legacy `/default/` shorthand still works at
-  //   time of writing but is deprecated; this is the documented stable form.
-  //   https://developers.hubspot.com/docs/api-reference/latest/crm/associations
-  const PRIMARY_CONTACT_TO_COMPANY_TYPE_ID = 1;
-  const url =
-    `${HUBSPOT_BASE}/crm/v4/objects/contacts/${encodeURIComponent(contactId)}` +
-    `/associations/companies/${encodeURIComponent(companyId)}` +
-    `/${PRIMARY_CONTACT_TO_COMPANY_TYPE_ID}`;
-  const res = await fetch(url, {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    console.error("Contact↔Company associate failed", { status: res.status });
+/** True when the request's media type is application/json (any params). */
+const isJsonContentType = (header: string | null): boolean =>
+  (header ?? "").split(";")[0].trim().toLowerCase() === "application/json";
+
+type BodyRead = { kind: "ok"; text: string } | { kind: "too_large" } | { kind: "error" };
+
+/**
+ * Read the request body as UTF-8, never buffering more than `maxBytes`: the
+ * read is cancelled as soon as the running count passes the cap. A stream
+ * error (client disconnect, malformed chunking) is reported, not thrown.
+ */
+async function readBodyCapped(request: Request, maxBytes: number): Promise<BodyRead> {
+  if (!request.body) return { kind: "ok", text: "" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { kind: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { kind: "error" };
   }
-  return res.ok;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: "ok", text: new TextDecoder().decode(bytes) };
 }
 
 /**
- * Best-effort: create (or look up) a Company and associate the contact with it.
- * Never throws — a failure here MUST NOT fail the lead submission.
+ * Verify a Turnstile token with Cloudflare. Any failure (bad token, network
+ * error, timeout, unparseable reply) counts as not verified: fail closed.
  */
-async function linkContactToCompany(
+async function verifyTurnstile(
+  secret: string,
   token: string,
-  contactId: string,
-  companyName: string,
-  email: string,
-): Promise<string | null> {
+  remoteIp: string | null,
+  allowedHosts: readonly string[],
+): Promise<boolean> {
+  const form = new FormData();
+  form.append("secret", secret);
+  form.append("response", token);
+  if (remoteIp) form.append("remoteip", remoteIp);
   try {
-    const domain = emailDomain(email);
-    const useDomain = domain && !FREEMAIL_DOMAINS.has(domain) ? domain : null;
-
-    let companyId: string | null = null;
-    if (useDomain) {
-      companyId = await searchCompanyByDomain(token, useDomain);
-    }
-    if (!companyId) {
-      companyId = await createCompany(token, companyName, useDomain);
-    }
-    if (companyId) {
-      await associateContactToCompany(token, contactId, companyId);
-    }
-    return companyId;
-  } catch (err) {
-    console.error("Company link failed", { reason: (err as Error)?.name ?? "unknown" });
-    return null;
+    const res = await fetch(TURNSTILE_VERIFY_URL, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { success?: unknown; action?: unknown; hostname?: unknown };
+    return (
+      data.success === true &&
+      data.action === TURNSTILE_ACTION &&
+      typeof data.hostname === "string" &&
+      allowedHosts.includes(data.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
   }
+}
+
+/** Hostnames a token may come from: TURNSTILE_HOSTNAMES if set, else this
+ * request's own hostname. */
+function turnstileHosts(env: Env, request: Request): string[] {
+  const configured = (typeof env.TURNSTILE_HOSTNAMES === "string" ? env.TURNSTILE_HOSTNAMES : "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : [new URL(request.url).hostname.toLowerCase()];
 }
 
 const json = (status: number, body: unknown): Response =>
@@ -267,10 +253,44 @@ const json = (status: number, body: unknown): Response =>
   });
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+  // Cross-site requests are refused. Browsers always send Origin on a POST;
+  // a mismatch means another site is submitting the form for its visitor.
+  // A missing Origin (curl, server-side clients) can't be a CSRF and is
+  // left to Turnstile and the WAF rate limit.
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== new URL(request.url).origin) {
+    return json(403, { error: "forbidden_origin" });
+  }
+
+  // Only JSON. Without this a cross-site `text/plain` form POST (which skips
+  // the CORS preflight) would be parsed as JSON and accepted.
+  if (!isJsonContentType(request.headers.get("content-type"))) {
+    return json(415, { error: "unsupported_media_type" });
+  }
+
+  // Cap the body before parsing. Content-Length is checked first so an
+  // honest oversized upload is refused without reading it. The stream is
+  // then read with a running byte count and cancelled as soon as it passes
+  // the cap, because the header can be absent (chunked) or wrong.
+  const declaredLength = Number(request.headers.get("content-length") ?? "0");
+  if (declaredLength > MAX_BODY_BYTES) {
+    return json(413, { error: "payload_too_large" });
+  }
+  const read = await readBodyCapped(request, MAX_BODY_BYTES);
+  if (read.kind === "too_large") return json(413, { error: "payload_too_large" });
+  if (read.kind === "error") return json(400, { error: "invalid_json" });
+  const rawBody = read.text;
+
   let body: LeadBody;
   try {
-    body = (await request.json()) as LeadBody;
+    body = JSON.parse(rawBody) as LeadBody;
   } catch {
+    return json(400, { error: "invalid_json" });
+  }
+  // `null`, arrays and primitives are valid JSON but not a field object;
+  // reading fields off them would throw (null) or silently fail validation
+  // in confusing ways. Reject them the same as unparseable JSON.
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
     return json(400, { error: "invalid_json" });
   }
 
@@ -353,7 +373,34 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       // Generic message — don't leak whether the token is configured.
       return json(403, { error: "test_mode_rejected" });
     }
-    return json(200, { ok: true, id: "test-mode", companyId: null, deduped: false, testMode: true });
+    return json(200, { ok: true, testMode: true });
+  }
+
+  // Bot check (Cloudflare Turnstile), enforced when the secret is configured.
+  // It runs after the test-mode branch: that path already requires its own
+  // secret and never reaches HubSpot. The canary's X-Canary-Auth header, when
+  // it matches CANARY_BYPASS_TOKEN, skips this check only.
+  const turnstileSecret =
+    typeof env.TURNSTILE_SECRET_KEY === "string" ? env.TURNSTILE_SECRET_KEY.trim() : "";
+  if (turnstileSecret.length > 0) {
+    const canaryToken = typeof env.CANARY_BYPASS_TOKEN === "string" ? env.CANARY_BYPASS_TOKEN.trim() : "";
+    const canaryHeader = request.headers.get("x-canary-auth")?.trim() ?? "";
+    const isCanary = canaryToken.length > 0 && canaryHeader === canaryToken;
+    if (!isCanary) {
+      const token = typeof body.turnstileToken === "string" ? body.turnstileToken.trim() : "";
+      const verified =
+        token.length > 0 &&
+        token.length <= 2048 &&
+        (await verifyTurnstile(
+          turnstileSecret,
+          token,
+          request.headers.get("cf-connecting-ip"),
+          turnstileHosts(env, request),
+        ));
+      if (!verified) {
+        return json(403, { error: "captcha_failed" });
+      }
+    }
   }
 
   // After validation passes, all required fields are guaranteed strings.
@@ -370,47 +417,37 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // 409 duplicate response as success). It is NOT an upsert. Because the function
   // is public and unauthenticated, upserting by email would let anyone overwrite
   // existing-contact fields just by knowing the email address.
-  const hsRes = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${hubspotToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ properties }),
-  });
+  let hsRes: Response;
+  try {
+    hsRes = await hubspotFetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${hubspotToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ properties }),
+    });
+  } catch (err) {
+    // Network failure, DNS error or timeout: same generic 502 as an upstream
+    // error response, so the client never sees a bare platform 500.
+    console.error("HubSpot request failed", { reason: (err as Error)?.name ?? "unknown" });
+    return json(502, { error: "upstream_error" });
+  }
 
-  let contactId: string | null = null;
-  let deduped = false;
-
-  if (hsRes.status === 409) {
-    // Contact already exists. Still link the company — recover the existing
-    // contact id from HubSpot's error payload:
-    //   { "message": "Contact already exists. Existing ID: 12345", ... }
-    deduped = true;
-    try {
-      const errJson = (await hsRes.json()) as { message?: string };
-      const match = /Existing ID:\s*(\d+)/.exec(errJson.message ?? "");
-      contactId = match?.[1] ?? null;
-    } catch {
-      contactId = null;
-    }
-  } else if (!hsRes.ok) {
+  // 409 means the contact already exists. It is answered exactly like a new
+  // contact: this endpoint is public, so any difference (a "deduped" flag,
+  // the existing record id) would let anyone test whether an email is in
+  // the CRM. The existing record is never modified (create-only, see above).
+  if (!hsRes.ok && hsRes.status !== 409) {
     console.error("HubSpot upstream error", { status: hsRes.status });
     return json(502, { error: "upstream_error" });
-  } else {
-    const data = (await hsRes.json()) as { id?: string };
-    contactId = data.id ?? null;
   }
 
-  let companyId: string | null = null;
-  if (contactId && isNonEmptyString(body.company, 120)) {
-    companyId = await linkContactToCompany(
-      hubspotToken,
-      contactId,
-      (body.company as string).trim(),
-      properties.email,
-    );
-  }
-
-  return json(200, { ok: true, id: contactId, companyId, deduped });
+  // Company creation + contact↔company association is handled server-side by
+  // HubSpot's "Automatically create and associate companies with contacts"
+  // setting (Settings → Objects → Companies → Automation). HubSpot derives the
+  // company from the contact's email domain on its own, so this token needs
+  // no crm.objects.companies.* scopes. The response carries no record ids:
+  // the browser never needs them.
+  return json(200, { ok: true });
 };
