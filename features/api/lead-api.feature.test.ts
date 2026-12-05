@@ -10,7 +10,11 @@ import { expect, vi } from "vitest";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { onRequestPost } from "../../functions/api/lead";
 
-type Env = { HUBSPOT_PRIVATE_APP_TOKEN?: string; E2E_TEST_MODE_TOKEN?: string };
+type Env = {
+  HUBSPOT_PRIVATE_APP_TOKEN?: string;
+  E2E_TEST_MODE_TOKEN?: string;
+  TURNSTILE_SECRET_KEY?: string;
+};
 type Ctx = { env: Env; request: Request };
 type Handler = (ctx: Ctx) => Promise<Response>;
 const handler = onRequestPost as unknown as Handler;
@@ -466,5 +470,114 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
         });
       },
     );
+  });
+  Rule("Abuse is refused before it reaches HubSpot", ({ RuleScenario }) => {
+    const post = (body: string, headers: Record<string, string>): Request =>
+      new Request("https://example.test/api/lead", { method: "POST", headers, body });
+
+    RuleScenario("Another website can't submit the form for its visitors", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead is posted from the origin {string}", async (_ctx, origin: string) => {
+        res = await handler({
+          request: post(JSON.stringify(VALID), { "content-type": "application/json", origin }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario("A plain-text form post can't sneak past the CORS preflight", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead is posted as {string}", async (_ctx, type: string) => {
+        res = await handler({
+          request: post(JSON.stringify(VALID), { "content-type": type, origin: "https://example.test" }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario("An oversized body is refused", ({ Given, When, Then, And }) => {
+      let res: Response;
+      Given("HubSpot is configured", () => {});
+      When("a lead larger than 16 KB is posted", async () => {
+        res = await handler({
+          request: mkReq({ ...VALID, message: "x".repeat(17 * 1024) }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
+    RuleScenario(
+      "With Turnstile on, a submission without a passed challenge is refused",
+      ({ Given, When, Then, And }) => {
+        let res: Response;
+        Given("HubSpot and Turnstile are configured", () => {});
+        When("a visitor submits a valid lead without a Turnstile token", async () => {
+          res = await handler({
+            request: mkReq(VALID),
+            env: { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "s" },
+          });
+        });
+        Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the JSON body reports the error as {string}", async (_ctx, code: string) => {
+        expect(await res.clone().json()).toEqual({ error: code });
+      });
+      And("no outbound HubSpot call is made", () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+      },
+    );
+
+    RuleScenario("With Turnstile on, a verified visitor is captured", ({ Given, And, When, Then }) => {
+      let res: Response;
+      Given("HubSpot and Turnstile are configured", () => {});
+      And("Turnstile will accept the token and HubSpot will accept the contact", () => {
+        queue({ status: 200, _json: { success: true } }, { status: 201, _json: { id: "1" } });
+      });
+      When("a visitor submits a valid lead with a Turnstile token", async () => {
+        res = await handler({
+          request: mkReq({ ...VALID, turnstileToken: "tok" }),
+          env: { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "s" },
+        });
+      });
+      Then("the response status is {int}", (_ctx, status: number) => {
+        expect(res.status).toBe(status);
+      });
+      And("the token was checked with Cloudflare before HubSpot was called", () => {
+        const urls = fetchMock.mock.calls.map((c: [string]) => c[0]);
+        expect(urls[0]).toContain("challenges.cloudflare.com/turnstile");
+        expect(urls[1]).toContain("api.hubapi.com");
+      });
+    });
   });
 });

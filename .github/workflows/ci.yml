@@ -43,6 +43,9 @@ name: CI / Deploy
 #   VITE_SITE_URL            — public site URL for that environment
 #
 # Optional GitHub environment variables:
+#   VITE_TURNSTILE_SITE_KEY  — Cloudflare Turnstile site key baked into the
+#                              build. Unset: no widget. Pair it with the
+#                              TURNSTILE_SECRET_KEY Pages secret.
 #   E2E_BASE_URL             — Human-facing URL for that environment. NOT
 #                              consumed by this workflow (the deployed-E2E
 #                              job targets the deploy's unique URL to avoid
@@ -278,6 +281,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ steps.alias.outputs.url }}
           VITE_ROBOTS: noindex, nofollow
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
         run: npm run build
 
       # Stamp preview build with current SHA. On `pull_request` events,
@@ -590,6 +594,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
           VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
         run: npm run build
 
       # Stamp the build artifact with the current commit SHA so the post-deploy

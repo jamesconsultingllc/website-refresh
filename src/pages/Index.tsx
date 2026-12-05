@@ -1,4 +1,4 @@
-import { useState, cloneElement, isValidElement } from "react";
+import { useState, useRef, cloneElement, isValidElement } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { z } from "zod";
 import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
+import { Turnstile, type TurnstileHandle } from "@/components/Turnstile";
+import { TURNSTILE_SITE_KEY } from "@/lib/turnstile";
 import logo from "@/assets/jc-logo.png";
 import markMurrayPhoto from "@/assets/testimonials/mark_murray.jpg";
 import christineJamesPhoto from "@/assets/testimonials/christine_james.jpg";
@@ -238,6 +240,7 @@ const Contact = () => {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const turnstileRef = useRef<TurnstileHandle>(null);
 
   // Schema is built inside the component so error messages can be translated.
   // Zod messages are returned as keys; the UI translates them at render time.
@@ -271,11 +274,15 @@ const Contact = () => {
     setErrors({});
     setSubmitting(true);
 
+    // Turnstile writes its token into this hidden field. Sent as-is: the
+    // server decides whether a token is required.
+    const turnstileToken = String(fd.get("cf-turnstile-response") ?? "");
+
     try {
       const res = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify(turnstileToken ? { ...parsed.data, turnstileToken } : parsed.data),
       });
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       setDone(true);
@@ -290,6 +297,8 @@ const Contact = () => {
       });
     } finally {
       setSubmitting(false);
+      // Tokens are single-use; get a fresh one in case the visitor retries.
+      turnstileRef.current?.reset();
     }
   };
 
@@ -341,6 +350,7 @@ const Contact = () => {
               <Field id="message" label={t("contact.fields.message")} optional error={errors.message}>
                 <Textarea id="message" name="message" rows={4} placeholder={t("contact.fields.messagePlaceholder")} />
               </Field>
+              {TURNSTILE_SITE_KEY && <Turnstile ref={turnstileRef} siteKey={TURNSTILE_SITE_KEY} />}
               <Button
                 type="submit"
                 size="lg"

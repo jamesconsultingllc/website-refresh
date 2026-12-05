@@ -93,32 +93,62 @@ the fix.
 **Repository secrets** (per `prod` / `staging` / `dev` environment):
 
 - `CF_API_TOKEN`, `CF_ACCOUNT_ID` — Cloudflare deploy credentials
-- `HUBSPOT_PRIVATE_APP_TOKEN` — HubSpot Private App token with scopes
-  `crm.objects.contacts.read/write` and `crm.objects.companies.read/write`
+- `HUBSPOT_PRIVATE_APP_TOKEN` — HubSpot Private App token. The site needs
+  `crm.objects.contacts.write`; the canary also reads and archives contacts
+  and companies
 - `CANARY_BYPASS_TOKEN` (`prod` only) — shared secret matching the
   Cloudflare WAF Custom Skip rule for the canary
 
 **Repository variables**:
 
 - `E2E_BASE_URL` — deployed-environment base URL (per env)
+- `VITE_TURNSTILE_SITE_KEY` (optional) — Cloudflare Turnstile site key; see
+  [Abuse protection setup](#abuse-protection-setup)
 - `CF_PAGES_PROJECT` — `jc-website`
 
 ## Contact form data flow
 
 ```
-Browser (React Hook Form)
-  └─ POST /api/lead  (Zod-validated client-side)
+Browser (React form, Zod-validated client-side, optional Turnstile widget)
+  └─ POST /api/lead  (application/json)
        └─ Cloudflare Pages Function (functions/api/lead.ts)
-            ├─ Zod-validates server-side
-            ├─ POST /crm/v3/objects/contacts            (create)
-            └─ if company present → linkContactToCompany
-                 ├─ POST /crm/v3/objects/companies/search   (by domain)
-                 ├─ POST /crm/v3/objects/companies          (create on miss)
-                 └─ PUT  /crm/v4/objects/contacts/{id}/associations/...
+            ├─ Origin must match the site            (else 403 forbidden_origin)
+            ├─ Content-Type must be application/json (else 415)
+            ├─ Body at most 16 KB                    (else 413)
+            ├─ Validates fields server-side          (else 400)
+            ├─ Turnstile siteverify, if configured   (else 403 captcha_failed)
+            └─ POST /crm/v3/objects/contacts         (create only; 409 = already exists)
 ```
 
-The function returns 200 on success and never echoes the upstream HubSpot
-body to the browser. The form only inspects `res.ok` / `res.status`.
+HubSpot's "Automatically create and associate companies with contacts"
+setting links the company. The function returns `{ "ok": true }` for both a
+new and an existing contact and never echoes the upstream HubSpot body to the
+browser.
+
+### Abuse protection setup
+
+1. **Turnstile** (bot check). In the Cloudflare dashboard, create a Turnstile
+   widget (Managed mode) for the production hostname and the
+   `*.jc-website.pages.dev` preview hostnames. Then:
+   - set the GitHub variable `VITE_TURNSTILE_SITE_KEY` to the site key, so
+     builds render the widget;
+   - set the Pages secret `TURNSTILE_SECRET_KEY` (Production and Preview):
+     `npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website`.
+
+   Deploy the site key first. The server only enforces Turnstile once
+   `TURNSTILE_SECRET_KEY` is set, so setting it before the widget is live
+   would reject every submission. The site's CSP must allow
+   `https://challenges.cloudflare.com` for scripts and frames.
+2. **Canary.** Set the Pages secret `CANARY_BYPASS_TOKEN` (Production) to the
+   same value as the GitHub secret, so the canary's `X-Canary-Auth` header
+   skips Turnstile.
+3. **Rate limit.** Add a WAF rate-limiting rule in the Cloudflare dashboard
+   (Security → WAF → Rate limiting rules): match
+   `http.request.uri.path eq "/api/lead" and http.request.method eq "POST"`,
+   count by IP, for example 5 requests per 1 minute, action Block for
+   10 minutes. Exclude the canary with
+   `not any(http.request.headers["x-canary-auth"][*] eq "<token>")`, or
+   rely on its low volume.
 
 ## Testing strategy
 

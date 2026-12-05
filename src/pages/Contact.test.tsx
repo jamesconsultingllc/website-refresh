@@ -141,3 +141,19 @@ describe("<Contact /> form", () => {
     expect(lastCall.variant).toBe("destructive");
   });
 });
+
+describe("<Contact /> without a Turnstile site key", () => {
+  it("renders no widget and sends no turnstileToken", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    const user = userEvent.setup();
+    render(<Index />);
+    await fillRequired(user);
+    await user.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    const [, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).not.toHaveProperty("turnstileToken");
+    expect(document.querySelector('[name="cf-turnstile-response"]')).toBeNull();
+  });
+});
