@@ -233,7 +233,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       // Generic message — don't leak whether the token is configured.
       return json(403, { error: "test_mode_rejected" });
     }
-    return json(200, { ok: true, id: "test-mode", deduped: false, testMode: true });
+    return json(200, { ok: true, testMode: true });
   }
 
   // After validation passes, all required fields are guaranteed strings.
@@ -267,42 +267,20 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json(502, { error: "upstream_error" });
   }
 
-  let contactId: string | null = null;
-  let deduped = false;
-
-  if (hsRes.status === 409) {
-    // Contact already exists. Recover the existing contact id from HubSpot's
-    // error payload:
-    //   { "message": "Contact already exists. Existing ID: 12345", ... }
-    deduped = true;
-    try {
-      const errJson = (await hsRes.json()) as { message?: string };
-      const match = /Existing ID:\s*(\d+)/.exec(errJson.message ?? "");
-      contactId = match?.[1] ?? null;
-    } catch {
-      contactId = null;
-    }
-  } else if (!hsRes.ok) {
+  // 409 means the contact already exists. It is answered exactly like a new
+  // contact: this endpoint is public, so any difference (a "deduped" flag,
+  // the existing record id) would let anyone test whether an email is in
+  // the CRM. The existing record is never modified (create-only, see above).
+  if (!hsRes.ok && hsRes.status !== 409) {
     console.error("HubSpot upstream error", { status: hsRes.status });
     return json(502, { error: "upstream_error" });
-  } else {
-    // The contact WAS created; an unparseable 2xx body only costs us the id
-    // (and therefore the best-effort company link), not the submission.
-    try {
-      const data = (await hsRes.json()) as { id?: string };
-      contactId = data.id ?? null;
-    } catch {
-      console.error("HubSpot 2xx response was not JSON", { status: hsRes.status });
-      contactId = null;
-    }
   }
 
   // Company creation + contact↔company association is handled server-side by
   // HubSpot's "Automatically create and associate companies with contacts"
   // setting (Settings → Objects → Companies → Automation). HubSpot derives the
-  // company from the contact's email domain on its own, so we no longer need
-  // crm.objects.companies.{read,write} scopes on this token — and we avoid
-  // the race we used to hit when this function tried to create+associate
-  // concurrently with HubSpot's automation.
-  return json(200, { ok: true, id: contactId, deduped });
+  // company from the contact's email domain on its own, so this token needs
+  // no crm.objects.companies.* scopes. The response carries no record ids:
+  // the browser never needs them.
+  return json(200, { ok: true });
 };
