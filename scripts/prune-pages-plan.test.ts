@@ -17,10 +17,11 @@ const dep = ({ id, branch, t, ok = true }: Dep) => ({
   latest_stage: { name: "deploy", status: ok ? "success" : "failure" },
 });
 
-function plan(deps: Dep[], branches: string[], canonical = "", keepProduction = 5) {
+function plan(deps: Dep[], branches: string[], canonical = "", keepProduction = 5, openPrBranches: string[] = []) {
   const input = JSON.stringify({
     deployments: deps.map(dep),
     branches,
+    open_pr_branches: openPrBranches,
     canonical,
     production_branch: "main",
     keep_production: keepProduction,
@@ -58,12 +59,28 @@ describe("prune-pages-plan.jq", () => {
     expect(plan(deps, ["main", "develop"], "m1")).toEqual(["c1", "c2"]);
   });
 
-  it("keeps the latest deployment of an existing PR branch", () => {
+  it("keeps the latest deployment of a branch with an open PR", () => {
     const deps = [
       { id: "f1", branch: "feature/x", t: 1 },
       { id: "f2", branch: "feature/x", t: 2 },
     ];
-    expect(plan(deps, ["main", "feature/x"])).toEqual(["f1"]);
+    expect(plan(deps, ["main", "feature/x"], "", 5, ["feature/x"])).toEqual(["f1"]);
+  });
+
+  it("deletes every deployment of an existing branch with no open PR", () => {
+    const deps = [
+      { id: "c1", branch: "claude/old", t: 1 },
+      { id: "c2", branch: "claude/old", t: 2 },
+    ];
+    expect(plan(deps, ["main", "claude/old"])).toEqual(["c1", "c2"]);
+  });
+
+  it("keeps the latest deployment of a release branch", () => {
+    const deps = [
+      { id: "r1", branch: "release/1.5.0", t: 1 },
+      { id: "r2", branch: "release/1.5.0", t: 2 },
+    ];
+    expect(plan(deps, ["main", "release/1.5.0"])).toEqual(["r1"]);
   });
 
   it("never deletes the live production deployment", () => {

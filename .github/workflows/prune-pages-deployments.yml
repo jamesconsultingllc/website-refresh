@@ -3,11 +3,13 @@ name: Prune Pages deployments
 # Deletes Cloudflare Pages deployments nobody needs, so old builds (and their
 # old /api/lead code) don't stay reachable at their *.pages.dev URLs.
 # Rules (scripts/prune-pages-plan.jq):
-#   - branch deleted from the repo: delete all of its deployments
-#     (covers PR previews the close-time cleanup missed);
+#   - branch deleted from the repo, or one with no reason to keep a
+#     deployment (not production, develop, release/* or an open PR's head):
+#     delete all of its deployments (covers previews the close-time cleanup
+#     missed);
 #   - production branch: keep the newest KEEP_PRODUCTION successful deploys,
 #     the rollback targets;
-#   - every other branch (develop, release/*, open PRs): keep only its
+#   - develop, release/* and open PR heads: keep only its
 #     latest successful deploy (and anything newer, e.g. a failed one);
 #   - the live production deployment is never deleted.
 #
@@ -31,6 +33,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: pages-prune
@@ -110,14 +113,27 @@ jobs:
             exit 1
           fi
 
+          # Head branches of open same-repo PRs keep their latest deployment.
+          : > "$WORK/open-prs.txt"
+          page=1
+          while :; do
+            prs=$(gh api "repos/${REPO}/pulls?state=open&per_page=100&page=${page}")
+            echo "$prs" | jq -r --arg repo "$REPO" \
+              '.[] | select(.head.repo.full_name == $repo) | .head.ref' >> "$WORK/open-prs.txt"
+            [ "$(echo "$prs" | jq 'length')" -lt 100 ] && break
+            page=$((page + 1))
+          done
+
           jq -n \
             --slurpfile deployments "$WORK/deployments.json" \
             --rawfile branches "$WORK/branches.txt" \
+            --rawfile open_prs "$WORK/open-prs.txt" \
             --arg canonical "$CANONICAL" \
             --arg prod "$PROD_BRANCH" \
             --argjson keep "$KEEP_PRODUCTION" \
             '{deployments: $deployments[0],
               branches: ($branches | split("\n") | map(select(length > 0))),
+              open_pr_branches: ($open_prs | split("\n") | map(select(length > 0))),
               canonical: $canonical, production_branch: $prod, keep_production: $keep}' \
             | jq -f scripts/prune-pages-plan.jq > "$WORK/plan.json"
 
@@ -135,7 +151,9 @@ jobs:
           failed=0
           for id in $(jq -r '.[].id' "$WORK/plan.json"); do
             # force=true also removes a branch's alias with its last deployment.
-            if curl -fsS -X DELETE -H "$AUTH" "${API}/deployments/${id}?force=true" >/dev/null; then
+            # Cloudflare can answer HTTP 200 with success:false, so check both.
+            if resp=$(curl -fsS -X DELETE -H "$AUTH" "${API}/deployments/${id}?force=true") \
+              && echo "$resp" | jq -e '.success == true' >/dev/null; then
               deleted=$((deleted + 1))
             else
               echo "::warning::Failed to delete $id"
