@@ -66,3 +66,40 @@ describe("<Contact /> with Turnstile", () => {
     await waitFor(() => expect(turnstile.reset).toHaveBeenCalledWith("widget-1"));
   });
 });
+
+describe("<Contact /> when the Turnstile script fails to load", () => {
+  it("retries loading the widget after a failed submission", async () => {
+    // No window.turnstile: the component must inject the script tag.
+    delete window.turnstile;
+    const appended: HTMLScriptElement[] = [];
+    const origAppend = document.head.appendChild.bind(document.head);
+    vi.spyOn(document.head, "appendChild").mockImplementation((node) => {
+      if (node instanceof HTMLScriptElement && node.src.includes("turnstile")) {
+        appended.push(node);
+        return node;
+      }
+      return origAppend(node);
+    });
+    // Without a token the server refuses the submission, so the form stays.
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "captcha_failed" }), { status: 403 }),
+    );
+    const { default: Index } = await import("./Index");
+    const user = userEvent.setup();
+    render(<Index />);
+
+    await waitFor(() => expect(appended).toHaveLength(1));
+    appended[0].onerror?.(new Event("error")); // first load fails
+
+    await user.type(screen.getByLabelText(/^first name/i), "Ada");
+    await user.type(screen.getByLabelText(/^last name/i), "Lovelace");
+    await user.type(screen.getByLabelText(/^email/i), "ada@analytical.engine");
+    await user.click(screen.getByRole("button", { name: /send message/i }));
+
+    // The post-submit reset retries; this time the script loads and renders.
+    await waitFor(() => expect(appended).toHaveLength(2));
+    window.turnstile = turnstile;
+    appended[1].onload?.(new Event("load"));
+    await waitFor(() => expect(turnstile.render).toHaveBeenCalled());
+  });
+});

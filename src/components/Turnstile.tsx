@@ -49,34 +49,46 @@ export type TurnstileHandle = {
 export const Turnstile = forwardRef<TurnstileHandle, { siteKey: string }>(({ siteKey }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const mountRef = useRef<() => void>(() => {});
 
   useImperativeHandle(ref, () => ({
     reset: () => {
-      if (widgetIdRef.current && window.turnstile) window.turnstile.reset(widgetIdRef.current);
+      if (widgetIdRef.current && window.turnstile) {
+        window.turnstile.reset(widgetIdRef.current);
+      } else {
+        // The script failed to load (or render) earlier. Try again, so a
+        // transient network error doesn't need a page reload to recover.
+        mountRef.current();
+      }
     },
   }));
 
   useEffect(() => {
     let cancelled = false;
-    loadTurnstile()
-      .then((api) => {
-        if (cancelled || !containerRef.current) return;
-        // "flexible" needs at least 300px; narrow phones (a 320px screen
-        // leaves ~220px inside the form) get the 150px-wide compact widget.
-        const size = containerRef.current.clientWidth >= 300 ? "flexible" : "compact";
-        widgetIdRef.current = api.render(containerRef.current, {
-          sitekey: siteKey,
-          theme: "auto",
-          language: "auto",
-          size,
+    const mount = () => {
+      loadTurnstile()
+        .then((api) => {
+          if (cancelled || !containerRef.current || widgetIdRef.current) return;
+          // "flexible" needs at least 300px; narrow phones (a 320px screen
+          // leaves ~220px inside the form) get the 150px-wide compact widget.
+          const size = containerRef.current.clientWidth >= 300 ? "flexible" : "compact";
+          widgetIdRef.current = api.render(containerRef.current, {
+            sitekey: siteKey,
+            theme: "auto",
+            language: "auto",
+            size,
+          });
+        })
+        .catch(() => {
+          // The server rejects the submission without a token and the form
+          // shows its normal error toast; the next reset() retries the load.
         });
-      })
-      .catch(() => {
-        // The server rejects the submission without a token, and the form
-        // shows its normal error toast; nothing more to do here.
-      });
+    };
+    mountRef.current = mount;
+    mount();
     return () => {
       cancelled = true;
+      mountRef.current = () => {};
       if (widgetIdRef.current && window.turnstile) window.turnstile.remove(widgetIdRef.current);
       widgetIdRef.current = null;
     };
