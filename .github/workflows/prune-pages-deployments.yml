@@ -1,0 +1,146 @@
+name: Prune Pages deployments
+
+# Deletes Cloudflare Pages deployments nobody needs, so old builds (and their
+# old /api/lead code) don't stay reachable at their *.pages.dev URLs.
+# Rules (scripts/prune-pages-plan.jq):
+#   - branch deleted from the repo: delete all of its deployments
+#     (covers PR previews the close-time cleanup missed);
+#   - production branch: keep the newest KEEP_PRODUCTION successful deploys,
+#     the rollback targets;
+#   - every other branch (develop, release/*, open PRs): keep only its
+#     latest successful deploy (and anything newer, e.g. a failed one);
+#   - the live production deployment is never deleted.
+#
+# Runs after every CI / Deploy run on main, develop or release/*, weekly as a
+# sweep, and by hand (dry run by default). Scheduled and workflow_run
+# triggers only fire from the default branch's copy of this file.
+
+on:
+  workflow_run:
+    workflows: ["CI / Deploy"]
+    types: [completed]
+    branches: [main, develop, "release/**"]
+  schedule:
+    - cron: "23 10 * * 0" # Sundays 10:23 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would be deleted"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-prune
+  cancel-in-progress: false
+
+env:
+  KEEP_PRODUCTION: 5
+
+jobs:
+  prune:
+    name: Prune Pages deployments
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/prune-pages-plan.jq
+          sparse-checkout-cone-mode: false
+
+      - name: Plan and delete
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.PAGES_PROJECT_NAME }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects/${PROJECT}"
+          AUTH="Authorization: Bearer ${CF_API_TOKEN}"
+          WORK="$(mktemp -d)"
+
+          cf_get() {
+            local resp
+            resp=$(curl -fsS -H "$AUTH" "$1")
+            echo "$resp" | jq -e '.success == true' >/dev/null || {
+              echo "::error::Cloudflare returned success:false for $1"
+              echo "$resp" | jq '.errors'
+              exit 1
+            }
+            echo "$resp"
+          }
+
+          # Project: live production deployment and production branch.
+          project=$(cf_get "$API")
+          CANONICAL=$(echo "$project" | jq -r '.result.canonical_deployment.id // ""')
+          PROD_BRANCH=$(echo "$project" | jq -r '.result.production_branch // ""')
+          if [ -z "$CANONICAL" ] || [ -z "$PROD_BRANCH" ]; then
+            echo "::error::Could not read the live production deployment or branch; refusing to prune."
+            exit 1
+          fi
+
+          # All deployments (Cloudflare caps per_page at 25).
+          page=1
+          while :; do
+            cf_get "${API}/deployments?per_page=25&page=${page}" | jq '.result' > "$WORK/deps-${page}.json"
+            count=$(jq 'length' "$WORK/deps-${page}.json")
+            if [ "$count" -lt 25 ]; then break; fi
+            page=$((page + 1))
+            if [ "$page" -gt 400 ]; then echo "::error::Too many pages of deployments"; exit 1; fi
+          done
+          jq -s 'add' "$WORK"/deps-*.json > "$WORK/deployments.json"
+
+          # Branches that exist in the repo.
+          : > "$WORK/branches.txt"
+          page=1
+          while :; do
+            names=$(gh api "repos/${REPO}/branches?per_page=100&page=${page}" --jq '.[].name')
+            [ -z "$names" ] && break
+            echo "$names" >> "$WORK/branches.txt"
+            page=$((page + 1))
+          done
+          # A failed or empty listing would make every branch look deleted.
+          if ! grep -qx "$PROD_BRANCH" "$WORK/branches.txt"; then
+            echo "::error::Branch list doesn't include '$PROD_BRANCH'; refusing to prune."
+            exit 1
+          fi
+
+          jq -n \
+            --slurpfile deployments "$WORK/deployments.json" \
+            --rawfile branches "$WORK/branches.txt" \
+            --arg canonical "$CANONICAL" \
+            --arg prod "$PROD_BRANCH" \
+            --argjson keep "$KEEP_PRODUCTION" \
+            '{deployments: $deployments[0],
+              branches: ($branches | split("\n") | map(select(length > 0))),
+              canonical: $canonical, production_branch: $prod, keep_production: $keep}' \
+            | jq -f scripts/prune-pages-plan.jq > "$WORK/plan.json"
+
+          total=$(jq 'length' "$WORK/deployments.json")
+          n=$(jq 'length' "$WORK/plan.json")
+          echo "Deployments: $total. To delete: $n. Live production: $CANONICAL."
+          jq -r '.[] | "  \(.id)  \(.branch)  (\(.reason))"' "$WORK/plan.json"
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: nothing deleted."
+            exit 0
+          fi
+
+          deleted=0
+          failed=0
+          for id in $(jq -r '.[].id' "$WORK/plan.json"); do
+            # force=true also removes a branch's alias with its last deployment.
+            if curl -fsS -X DELETE -H "$AUTH" "${API}/deployments/${id}?force=true" >/dev/null; then
+              deleted=$((deleted + 1))
+            else
+              echo "::warning::Failed to delete $id"
+              failed=$((failed + 1))
+            fi
+          done
+          echo "Deleted $deleted, failed $failed."
+          if [ "$failed" -gt 0 ]; then exit 1; fi
