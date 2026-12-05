@@ -444,3 +444,68 @@ describe("POST /api/lead — company linking by email domain", () => {
     expect(await res.json()).toMatchObject({ ok: true, id: "111", companyId: null });
   });
 });
+
+describe("POST /api/lead — malformed-but-valid JSON bodies", () => {
+  // `null`, arrays and primitives all parse as JSON but are not an object of
+  // fields. They must be rejected like malformed JSON, not crash the handler
+  // with a TypeError (which would surface as a bare 500 without our headers).
+  for (const raw of ["null", "[]", "42", '"text"', "true"]) {
+    it(`rejects a JSON body of ${raw} with 400 + invalid_json`, async () => {
+      const res = await handler({ request: mkReq(raw), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_json" });
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe("POST /api/lead — HubSpot transport failures", () => {
+  it("returns 502 + upstream_error (with security headers) when the contact-create fetch rejects", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "upstream_error" });
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("returns 502 + upstream_error when the contact-create call times out", async () => {
+    fetchMock.mockRejectedValueOnce(new DOMException("The operation timed out.", "TimeoutError"));
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "upstream_error" });
+  });
+
+  it("passes an abort signal to every HubSpot call so a hung upstream can't hold the request open", async () => {
+    queue({ status: 201, _json: { id: "111" } }, { status: 200, _json: { results: [] } }, { status: 201, _json: { id: "222" } }, { status: 204 });
+
+    await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it("still returns 200 when HubSpot accepts the contact but the 2xx body is not JSON", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("<html>ok</html>", { status: 201 }));
+
+    const res = await handler({
+      request: mkReq({ ...VALID, company: undefined }),
+      env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, id: null });
+  });
+});
