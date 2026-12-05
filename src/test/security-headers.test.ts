@@ -60,5 +60,8 @@ describe("public/_headers", () => {
     expect(d.get("style-src")).toContain("https://fonts.googleapis.com");
     expect(d.get("font-src")).toContain("https://fonts.gstatic.com");
     expect(d.get("script-src")).toContain("https://*.hs-scripts.com");
+    // Cloudflare Turnstile on the contact form (#93).
+    expect(d.get("script-src")).toContain("https://challenges.cloudflare.com");
+    expect(d.get("frame-src")).toContain("https://challenges.cloudflare.com");
   });
 });
