@@ -146,6 +146,12 @@ browser.
    `TURNSTILE_SECRET_KEY` is set, so setting it before the widget is live
    would reject every submission. The site's CSP must allow
    `https://challenges.cloudflare.com` for scripts and frames.
+
+   Pages secrets bind at deploy time, so **redeploy** production and any
+   open preview branches after setting `TURNSTILE_SECRET_KEY` (and
+   `CANARY_BYPASS_TOKEN` below). Until then the running deployment has no
+   secret and accepts submissions without a Turnstile check. Re-run the
+   deploy workflow, or push to the branch.
 2. **Canary.** Set the Pages secret `CANARY_BYPASS_TOKEN` (Production) to the
    same value as the GitHub secret, so the canary's `X-Canary-Auth` header
    skips Turnstile.

@@ -68,7 +68,10 @@ describe("<Contact /> with Turnstile", () => {
 });
 
 describe("<Contact /> when the Turnstile script fails to load", () => {
-  it("retries loading the widget after a failed submission", async () => {
+  it.each([
+    ["the script fails to load", (el: HTMLScriptElement) => el.onerror?.(new Event("error"))],
+    ["the script loads without the Turnstile API", (el: HTMLScriptElement) => el.onload?.(new Event("load"))],
+  ])("retries loading the widget after a failed submission when %s", async (_case, failFirstLoad) => {
     // No window.turnstile: the component must inject the script tag.
     delete window.turnstile;
     const appended: HTMLScriptElement[] = [];
@@ -89,7 +92,7 @@ describe("<Contact /> when the Turnstile script fails to load", () => {
     render(<Index />);
 
     await waitFor(() => expect(appended).toHaveLength(1));
-    appended[0].onerror?.(new Event("error")); // first load fails
+    failFirstLoad(appended[0]); // first load fails
 
     await user.type(screen.getByLabelText(/^first name/i), "Ada");
     await user.type(screen.getByLabelText(/^last name/i), "Lovelace");

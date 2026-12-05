@@ -31,11 +31,14 @@ function loadTurnstile(): Promise<TurnstileApi> {
     const script = document.createElement("script");
     script.src = SCRIPT_SRC;
     script.async = true;
-    script.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile missing")));
-    script.onerror = () => {
-      scriptPromise = null; // allow a retry on the next mount
-      reject(new Error("turnstile failed to load"));
+    // On either failure, drop the cached promise so the next reset() or mount
+    // loads the script again instead of reusing this rejection.
+    const fail = (message: string) => {
+      scriptPromise = null;
+      reject(new Error(message));
     };
+    script.onload = () => (window.turnstile ? resolve(window.turnstile) : fail("turnstile missing"));
+    script.onerror = () => fail("turnstile failed to load");
     document.head.appendChild(script);
   });
   return scriptPromise;
