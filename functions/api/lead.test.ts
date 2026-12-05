@@ -510,6 +510,45 @@ describe("POST /api/lead — request gating (issue #93)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("stops reading a chunked body as soon as it passes 16 KB", async () => {
+    let pulls = 0;
+    const chunk = new TextEncoder().encode("x".repeat(4096));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(chunk); // endless: only the cap stops it
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(413);
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("answers a body stream error with 400 instead of throwing", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("client went away"));
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_json" });
+  });
+
   it("rejects an oversized body even when Content-Length understates it", async () => {
     const res = await handler({
       request: mkReq(

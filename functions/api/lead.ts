@@ -160,6 +160,41 @@ const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/sit
 const isJsonContentType = (header: string | null): boolean =>
   (header ?? "").split(";")[0].trim().toLowerCase() === "application/json";
 
+type BodyRead = { kind: "ok"; text: string } | { kind: "too_large" } | { kind: "error" };
+
+/**
+ * Read the request body as UTF-8, never buffering more than `maxBytes`: the
+ * read is cancelled as soon as the running count passes the cap. A stream
+ * error (client disconnect, malformed chunking) is reported, not thrown.
+ */
+async function readBodyCapped(request: Request, maxBytes: number): Promise<BodyRead> {
+  if (!request.body) return { kind: "ok", text: "" };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { kind: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { kind: "error" };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: "ok", text: new TextDecoder().decode(bytes) };
+}
+
 /**
  * Verify a Turnstile token with Cloudflare. Any failure (bad token, network
  * error, timeout, unparseable reply) counts as not verified: fail closed.
@@ -206,17 +241,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   // Cap the body before parsing. Content-Length is checked first so an
-  // honest oversized upload is refused without reading it; the byte length
-  // of what was actually read is checked too, because the header can be
-  // absent (chunked) or wrong.
+  // honest oversized upload is refused without reading it. The stream is
+  // then read with a running byte count and cancelled as soon as it passes
+  // the cap, because the header can be absent (chunked) or wrong.
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (declaredLength > MAX_BODY_BYTES) {
     return json(413, { error: "payload_too_large" });
   }
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
-    return json(413, { error: "payload_too_large" });
-  }
+  const read = await readBodyCapped(request, MAX_BODY_BYTES);
+  if (read.kind === "too_large") return json(413, { error: "payload_too_large" });
+  if (read.kind === "error") return json(400, { error: "invalid_json" });
+  const rawBody = read.text;
 
   let body: LeadBody;
   try {

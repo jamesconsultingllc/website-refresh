@@ -10,7 +10,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 type TurnstileApi = {
   render: (
     el: HTMLElement,
-    opts: { sitekey: string; theme?: "auto" | "light" | "dark"; language?: string; size?: "flexible" | "normal" },
+    opts: { sitekey: string; theme?: "auto" | "light" | "dark"; language?: string; size?: "flexible" | "normal" | "compact" },
   ) => string;
   reset: (widgetId: string) => void;
   remove: (widgetId: string) => void;
@@ -61,11 +61,14 @@ export const Turnstile = forwardRef<TurnstileHandle, { siteKey: string }>(({ sit
     loadTurnstile()
       .then((api) => {
         if (cancelled || !containerRef.current) return;
+        // "flexible" needs at least 300px; narrow phones (a 320px screen
+        // leaves ~220px inside the form) get the 150px-wide compact widget.
+        const size = containerRef.current.clientWidth >= 300 ? "flexible" : "compact";
         widgetIdRef.current = api.render(containerRef.current, {
           sitekey: siteKey,
           theme: "auto",
           language: "auto",
-          size: "flexible",
+          size,
         });
       })
       .catch(() => {

@@ -102,7 +102,7 @@ the fix.
 **Repository variables**:
 
 - `E2E_BASE_URL` — deployed-environment base URL (per env)
-- `VITE_TURNSTILE_SITE_KEY` (optional) — Cloudflare Turnstile site key; see
+- `VITE_TURNSTILE_SITE_KEY` (optional, repository-scoped) — Cloudflare Turnstile site key; see
   [Abuse protection setup](#abuse-protection-setup)
 - `CF_PAGES_PROJECT` — `jc-website`
 
@@ -128,12 +128,19 @@ browser.
 ### Abuse protection setup
 
 1. **Turnstile** (bot check). In the Cloudflare dashboard, create a Turnstile
-   widget (Managed mode) for the production hostname and the
-   `*.jc-website.pages.dev` preview hostnames. Then:
-   - set the GitHub variable `VITE_TURNSTILE_SITE_KEY` to the site key, so
-     builds render the widget;
-   - set the Pages secret `TURNSTILE_SECRET_KEY` (Production and Preview):
-     `npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website`.
+   widget (Managed mode) with the production hostname and
+   `jc-website-380.pages.dev` (no `*.`: Turnstile rejects wildcards, and
+   adding a hostname also authorizes its subdomains, so every branch preview
+   is covered). Then:
+   - set the **repository** variable (not an environment variable)
+     `VITE_TURNSTILE_SITE_KEY` to the site key. The PR-preview build runs
+     without a GitHub environment, so an environment-scoped value would leave
+     previews without a widget;
+   - set the Pages secret `TURNSTILE_SECRET_KEY` in both Pages environments:
+     ```bash
+     npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website --env=production
+     npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website --env=preview
+     ```
 
    Deploy the site key first. The server only enforces Turnstile once
    `TURNSTILE_SECRET_KEY` is set, so setting it before the widget is live

@@ -42,10 +42,13 @@ name: CI / Deploy
 # Required GitHub environment variables (per env: dev/staging/prod):
 #   VITE_SITE_URL            — public site URL for that environment
 #
-# Optional GitHub environment variables:
+# Optional GitHub REPOSITORY variable (not environment-scoped: the PR-preview
+# build job has no environment, so an environment value would not reach it):
 #   VITE_TURNSTILE_SITE_KEY  — Cloudflare Turnstile site key baked into the
 #                              build. Unset: no widget. Pair it with the
 #                              TURNSTILE_SECRET_KEY Pages secret.
+#
+# Optional GitHub environment variables:
 #   E2E_BASE_URL             — Human-facing URL for that environment. NOT
 #                              consumed by this workflow (the deployed-E2E
 #                              job targets the deploy's unique URL to avoid
