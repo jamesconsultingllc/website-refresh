@@ -98,3 +98,40 @@ Feature: Lead capture API
       Then the response status is 200
       And the JSON body reports testMode as true
       And no outbound HubSpot call is made
+
+  Rule: Abuse is refused before it reaches HubSpot
+
+    Scenario: Another website can't submit the form for its visitors
+      Given HubSpot is configured
+      When a lead is posted from the origin "https://evil.test"
+      Then the response status is 403
+      And the JSON body reports the error as "forbidden_origin"
+      And no outbound HubSpot call is made
+
+    Scenario: A plain-text form post can't sneak past the CORS preflight
+      Given HubSpot is configured
+      When a lead is posted as "text/plain"
+      Then the response status is 415
+      And the JSON body reports the error as "unsupported_media_type"
+      And no outbound HubSpot call is made
+
+    Scenario: An oversized body is refused
+      Given HubSpot is configured
+      When a lead larger than 16 KB is posted
+      Then the response status is 413
+      And the JSON body reports the error as "payload_too_large"
+      And no outbound HubSpot call is made
+
+    Scenario: With Turnstile on, a submission without a passed challenge is refused
+      Given HubSpot and Turnstile are configured
+      When a visitor submits a valid lead without a Turnstile token
+      Then the response status is 403
+      And the JSON body reports the error as "captcha_failed"
+      And no outbound HubSpot call is made
+
+    Scenario: With Turnstile on, a verified visitor is captured
+      Given HubSpot and Turnstile are configured
+      And Turnstile will accept the token and HubSpot will accept the contact
+      When a visitor submits a valid lead with a Turnstile token
+      Then the response status is 200
+      And the token was checked with Cloudflare before HubSpot was called

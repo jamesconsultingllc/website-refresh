@@ -450,3 +450,224 @@ describe("POST /api/lead — HubSpot transport failures", () => {
     expect(await res.json()).toEqual({ ok: true });
   });
 });
+
+describe("POST /api/lead — request gating (issue #93)", () => {
+  const env = { HUBSPOT_PRIVATE_APP_TOKEN: "t" };
+
+  it("rejects a cross-site Origin with 403 before reading the body", async () => {
+    const res = await handler({
+      request: mkReq(VALID, {
+        headers: { "Content-Type": "application/json", Origin: "https://evil.test" },
+      }),
+      env,
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden_origin" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a same-origin request", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, {
+        headers: { "Content-Type": "application/json", Origin: "https://example.test" },
+      }),
+      env,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ["text/plain", "text/plain;charset=UTF-8"],
+    ["form-encoded", "application/x-www-form-urlencoded"],
+    ["multipart", "multipart/form-data; boundary=x"],
+  ])("rejects a %s body with 415 (no CORS-preflight bypass)", async (_label, type) => {
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": type } }),
+      env,
+    });
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: "unsupported_media_type" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts application/json with a charset parameter", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json; charset=utf-8" } }),
+      env,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a body over 16 KB with 413", async () => {
+    const res = await handler({
+      request: mkReq({ ...VALID, padding: "x".repeat(17 * 1024) }),
+      env,
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "payload_too_large" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stops reading a chunked body as soon as it passes 16 KB", async () => {
+    let pulls = 0;
+    const chunk = new TextEncoder().encode("x".repeat(4096));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(chunk); // endless: only the cap stops it
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(413);
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("answers a body stream error with 400 instead of throwing", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("client went away"));
+      },
+    });
+    const req = new Request("https://example.test/api/lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      // @ts-expect-error -- `duplex` is required for streaming bodies in Node.
+      duplex: "half",
+    });
+    const res = await handler({ request: req, env });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_json" });
+  });
+
+  it("rejects an oversized body even when Content-Length understates it", async () => {
+    const res = await handler({
+      request: mkReq(
+        { ...VALID, padding: "x".repeat(17 * 1024) },
+        { headers: { "Content-Type": "application/json", "Content-Length": "10" } },
+      ),
+      env,
+    });
+    expect(res.status).toBe(413);
+  });
+});
+
+describe("POST /api/lead — Turnstile (issue #93)", () => {
+  const env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "ts-secret" };
+  const siteverify = (success: boolean, extra: Record<string, unknown> = {}) => ({
+    status: 200,
+    _json: { success, action: "contact", hostname: "example.test", ...extra },
+  });
+
+  it("is not enforced when TURNSTILE_SECRET_KEY is unset", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({ request: mkReq(VALID), env: { HUBSPOT_PRIVATE_APP_TOKEN: "t" } });
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a submission without a token, without calling siteverify or HubSpot", async () => {
+    const res = await handler({ request: mkReq(VALID), env });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("verifies the token with siteverify and then creates the contact", async () => {
+    queue(siteverify(true), { status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(
+        { ...VALID, turnstileToken: "tok" },
+        { headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.9" } },
+      ),
+      env,
+    });
+    expect(res.status).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    const form = init.body as FormData;
+    expect(form.get("secret")).toBe("ts-secret");
+    expect(form.get("response")).toBe("tok");
+    expect(form.get("remoteip")).toBe("203.0.113.9");
+    // The token is never forwarded to HubSpot.
+    const [, hsInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(hsInit.body as string).properties).not.toHaveProperty("turnstileToken");
+  });
+
+  it("rejects a token siteverify refuses", async () => {
+    queue(siteverify(false));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "bad" }), env });
+    expect(res.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["issued for another action", { action: "signup" }],
+    ["with no action", { action: undefined }],
+    ["solved on another hostname", { hostname: "evil.example" }],
+    ["with no hostname", { hostname: undefined }],
+  ])("rejects a token %s", async (_label, extra) => {
+    queue(siteverify(true, extra));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "tok" }), env });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // HubSpot never called
+  });
+
+  it("accepts a hostname listed in TURNSTILE_HOSTNAMES", async () => {
+    queue(siteverify(true, { hostname: "www.example.com" }), { status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "example.com, WWW.example.com" },
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not accept the request's own hostname when TURNSTILE_HOSTNAMES is set", async () => {
+    queue(siteverify(true));
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "www.example.com" },
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("fails closed when siteverify is unreachable", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("network"));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "tok" }), env });
+    expect(res.status).toBe(403);
+  });
+
+  it("lets the canary skip Turnstile with a matching X-Canary-Auth header", async () => {
+    queue({ status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json", "X-Canary-Auth": "c-tok" } }),
+      env: { ...env, CANARY_BYPASS_TOKEN: "c-tok" },
+    });
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0] as [string])[0]).toContain("api.hubapi.com");
+  });
+
+  it.each([
+    ["a wrong canary header", { CANARY_BYPASS_TOKEN: "c-tok" }, "nope"],
+    ["a canary header when no bypass token is configured", {}, "c-tok"],
+    ["a blank canary header against a blank bypass token", { CANARY_BYPASS_TOKEN: " " }, " "],
+  ])("still requires Turnstile with %s", async (_label, extraEnv, header) => {
+    const res = await handler({
+      request: mkReq(VALID, { headers: { "Content-Type": "application/json", "X-Canary-Auth": header } }),
+      env: { ...env, ...extraEnv },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+  });
+});
