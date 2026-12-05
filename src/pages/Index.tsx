@@ -46,7 +46,7 @@ const Index = () => {
     <div className="min-h-dvh bg-background text-foreground">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-100 focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       >
         {t("skipLink")}
       </a>
@@ -454,7 +454,7 @@ const Footer = () => {
                   rel="noopener noreferrer"
                   aria-label={t("footer.socialLinkAria", { name })}
                   style={{ ["--c" as string]: color }}
-                  className="inline-flex size-9 items-center justify-center rounded-full border border-[var(--c)] bg-[var(--c)] text-white transition-colors hover:bg-white hover:text-[var(--c)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c)]"
+                  className="inline-flex size-9 items-center justify-center rounded-full border border-(--c) bg-(--c) text-white transition-colors hover:bg-white hover:text-(--c) focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--c)"
                 >
                   <Icon aria-hidden="true" className="size-4" />
                 </a>
