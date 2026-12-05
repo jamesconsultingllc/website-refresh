@@ -44,6 +44,12 @@ function loadTurnstile(): Promise<TurnstileApi> {
   return scriptPromise;
 }
 
+type WidgetSize = "flexible" | "compact";
+
+/** "flexible" needs at least 300px; narrow phones (a 320px screen leaves
+ * ~220px inside the form) get the 150px-wide compact widget. */
+const sizeFor = (width: number): WidgetSize => (width >= 300 ? "flexible" : "compact");
+
 export type TurnstileHandle = {
   /** Get a fresh token: each token is single-use, so reset after a submit. */
   reset: () => void;
@@ -68,19 +74,26 @@ export const Turnstile = forwardRef<TurnstileHandle, { siteKey: string }>(({ sit
 
   useEffect(() => {
     let cancelled = false;
+    let api: TurnstileApi | null = null;
+    let size: WidgetSize | null = null;
+
+    const render = () => {
+      if (!api || !containerRef.current) return;
+      size = sizeFor(containerRef.current.clientWidth);
+      widgetIdRef.current = api.render(containerRef.current, {
+        sitekey: siteKey,
+        theme: "auto",
+        language: "auto",
+        size,
+      });
+    };
+
     const mount = () => {
       loadTurnstile()
-        .then((api) => {
-          if (cancelled || !containerRef.current || widgetIdRef.current) return;
-          // "flexible" needs at least 300px; narrow phones (a 320px screen
-          // leaves ~220px inside the form) get the 150px-wide compact widget.
-          const size = containerRef.current.clientWidth >= 300 ? "flexible" : "compact";
-          widgetIdRef.current = api.render(containerRef.current, {
-            sitekey: siteKey,
-            theme: "auto",
-            language: "auto",
-            size,
-          });
+        .then((loaded) => {
+          if (cancelled || widgetIdRef.current) return;
+          api = loaded;
+          render();
         })
         .catch(() => {
           // The server rejects the submission without a token and the form
@@ -89,8 +102,26 @@ export const Turnstile = forwardRef<TurnstileHandle, { siteKey: string }>(({ sit
     };
     mountRef.current = mount;
     mount();
+
+    // The size is chosen from the container's width, which can change after
+    // mount (a phone rotated from landscape to portrait). Re-render only when
+    // the width crosses the flexible/compact threshold, so a "flexible"
+    // widget never overflows a narrow form. Turnstile issues a new token.
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            const el = containerRef.current;
+            if (!api || !el || !widgetIdRef.current || sizeFor(el.clientWidth) === size) return;
+            api.remove(widgetIdRef.current);
+            widgetIdRef.current = null;
+            render();
+          });
+    if (containerRef.current) observer?.observe(containerRef.current);
+
     return () => {
       cancelled = true;
+      observer?.disconnect();
       mountRef.current = () => {};
       if (widgetIdRef.current && window.turnstile) window.turnstile.remove(widgetIdRef.current);
       widgetIdRef.current = null;
