@@ -46,7 +46,7 @@ const Index = () => {
     <div className="min-h-dvh bg-background text-foreground">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-100 focus:rounded-md focus:bg-foreground focus:text-background focus:px-3 focus:py-2 focus:shadow-soft focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       >
         {t("skipLink")}
       </a>
@@ -89,7 +89,7 @@ const Nav = () => {
 const Hero = () => {
   const { t } = useTranslation();
   return (
-    <section id="top" className="px-6 py-20 lg:py-28 max-w-6xl mx-auto grid grid-cols-12 gap-10 items-center">
+    <section id="top" className="px-6 py-20 lg:py-28 max-w-6xl mx-auto grid grid-cols-12 gap-y-10 lg:gap-x-10 items-center">
       <div className="col-span-12 lg:col-span-7">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent text-accent-foreground text-xs font-medium mb-5">
           <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
@@ -157,7 +157,7 @@ const TrustBar = () => {
   const { t } = useTranslation();
   return (
     <section id="trust" className="px-6 py-16 bg-secondary/60 border-y border-border">
-      <div className="max-w-6xl mx-auto grid grid-cols-12 gap-10 items-center">
+      <div className="max-w-6xl mx-auto grid grid-cols-12 gap-y-10 lg:gap-x-10 items-center">
         <div className="col-span-12 lg:col-span-5">
           <div className="flex items-center gap-2 mb-3">
             {[1, 2, 3, 4, 5].map((n) => (
@@ -262,7 +262,7 @@ const Contact = () => {
 
     const parsed = leadSchema.safeParse(raw);
     if (!parsed.success) {
-      const flat = parsed.error.flatten().fieldErrors;
+      const flat = z.flattenError(parsed.error).fieldErrors;
       const next: Record<string, string> = {};
       for (const [k, v] of Object.entries(flat)) if (v && v[0]) next[k] = t(v[0]);
       setErrors(next);
@@ -295,7 +295,7 @@ const Contact = () => {
 
   return (
     <section id="contact" className="px-6 py-20 max-w-6xl mx-auto">
-      <div className="grid grid-cols-12 gap-10 items-start">
+      <div className="grid grid-cols-12 gap-y-10 lg:gap-x-10 items-start">
         <div className="col-span-12 lg:col-span-5">
           <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground mb-2">{t("contact.eyebrow")}</p>
           <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">
@@ -454,7 +454,7 @@ const Footer = () => {
                   rel="noopener noreferrer"
                   aria-label={t("footer.socialLinkAria", { name })}
                   style={{ ["--c" as string]: color }}
-                  className="inline-flex size-9 items-center justify-center rounded-full border border-[var(--c)] bg-[var(--c)] text-white transition-colors hover:bg-white hover:text-[var(--c)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c)]"
+                  className="inline-flex size-9 items-center justify-center rounded-full border border-(--c) bg-(--c) text-white transition-colors hover:bg-white hover:text-(--c) focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--c)"
                 >
                   <Icon aria-hidden="true" className="size-4" />
                 </a>

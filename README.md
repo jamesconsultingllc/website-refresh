@@ -25,7 +25,7 @@ form that creates HubSpot leads via a Cloudflare Pages Function.
 ## Quick start
 
 ```sh
-# Prereqs: Node 20.19+, npm 10+
+# Prereqs: Node 26 LTS (see .nvmrc), npm 11+
 npm install
 npm run dev               # Vite dev server on http://localhost:8080
 npm run dev:functions     # Same, but proxied through Wrangler so /api/* works locally

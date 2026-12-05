@@ -179,7 +179,7 @@ Single-page marketing site for James Consulting. Vite + React 18 + TypeScript + 
 - Run a single test: `npx vitest run src/path/to/file.test.tsx` or `npx vitest run -t "test name"`.
 - `npm run pages:deploy` — manual Pages deploy (CI normally handles this).
 - `npm run pages:secret:preview` / `npm run pages:secret:prod` — push HubSpot secret to Pages env (interactive, prompts for value).
-- `bun.lock` (text format, Bun 1.2+) is committed alongside `package-lock.json`; npm is the primary toolchain but bun works too. Regenerate with `bun install` after dependency bumps.
+- npm is the only toolchain: `package-lock.json` is the single lockfile and every CI job runs `npm ci`. Don't commit a `bun.lock` (a stale second lockfile pins old, vulnerable versions and keeps Dependabot alerts open).
 
 ### Architecture
 
@@ -193,7 +193,7 @@ Single-page marketing site for James Consulting. Vite + React 18 + TypeScript + 
 
 ### Styling System
 
-Tailwind config (`tailwind.config.ts`) drives a custom design system on top of shadcn defaults:
+Tailwind CSS v4 is configured CSS-first: the `@theme` block in `src/index.css` (there is no `tailwind.config.ts`) drives a custom design system on top of shadcn defaults. PostCSS runs `@tailwindcss/postcss`; `tailwindcss-animate` is loaded with `@plugin`.
 
 - Brand palette is exposed as CSS variables consumed via `hsl(var(--token))`. Custom scales: `steel.{700..950}`, plus the standard shadcn semantic tokens (`primary`, `secondary`, `muted`, `accent`, `card`, `popover`, `sidebar.*`).
 - Brand red is `--brand-red` (used directly via arbitrary `bg-[hsl(var(--brand-red))]` classes). The legacy `technical-red` Tailwind token is broken (CSS var was never declared) — don't reach for it.
