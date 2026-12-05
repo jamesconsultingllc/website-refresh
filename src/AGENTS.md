@@ -179,7 +179,7 @@ Single-page marketing site for James Consulting. Vite + React 18 + TypeScript + 
 - Run a single test: `npx vitest run src/path/to/file.test.tsx` or `npx vitest run -t "test name"`.
 - `npm run pages:deploy` — manual Pages deploy (CI normally handles this).
 - `npm run pages:secret:preview` / `npm run pages:secret:prod` — push HubSpot secret to Pages env (interactive, prompts for value).
-- `bun.lock` (text format, Bun 1.2+) is committed alongside `package-lock.json`; npm is the primary toolchain but bun works too. Regenerate with `bun install` after dependency bumps.
+- npm is the only toolchain: `package-lock.json` is the single lockfile and every CI job runs `npm ci`. Don't commit a `bun.lock` (a stale second lockfile pins old, vulnerable versions and keeps Dependabot alerts open).
 
 ### Architecture
 
