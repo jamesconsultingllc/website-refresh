@@ -169,7 +169,7 @@ jobs:
     name: E2E · Mocked (PR feedback)
     if: github.event.action != 'closed'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -610,7 +610,7 @@ jobs:
   e2e-deployed:
     name: E2E · Live deployed URL
     needs: [resolve-env, deploy]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ needs.resolve-env.outputs.target }}
     timeout-minutes: 15
     outputs:
