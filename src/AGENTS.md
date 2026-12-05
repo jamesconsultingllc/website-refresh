@@ -293,9 +293,10 @@ Never commit directly to `main` or `develop`. Never start a feature off `main`.
 #### Deployment pruning (`.github/workflows/prune-pages-deployments.yml`)
 
 - Runs after every CI / Deploy run on `main`, `develop` or `release/*`, weekly (Sundays), and by hand (dry run by default).
+- Skips while a CI / Deploy push or manual run is in flight, so it never deletes a rollback target that run still needs.
 - Keeps only the latest successful deployment of `develop`, `release/*` and open PR branches (plus anything newer), the newest 5 successful production deployments (rollback targets) and the live production deployment. Deletes every deployment of any other branch, including branches that no longer exist or have no open PR.
 - Old deployments keep their old code and stay reachable at their `<id>.<project>.pages.dev` URL until deleted, so pruning also retires builds that predate a security fix.
-- The rules live in `scripts/prune-pages-plan.jq`, tested by `scripts/prune-pages-plan.test.ts`.
+- The rules live in `scripts/prune-pages-plan.mjs`, tested by `scripts/prune-pages-plan.test.ts`.
 
 #### Per-PR preview lifecycle (`.github/workflows/ci.yml`)
 

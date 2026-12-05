@@ -1,12 +1,9 @@
 /**
  * Pruning rules for Cloudflare Pages deployments
- * (scripts/prune-pages-plan.jq, run by prune-pages-deployments.yml).
+ * (scripts/prune-pages-plan.mjs, run by prune-pages-deployments.yml).
  */
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
-import path from "node:path";
-
-const PLAN = path.resolve(__dirname, "prune-pages-plan.jq");
+import { plan as runPlan } from "./prune-pages-plan.mjs";
 
 type Dep = { id: string; branch: string | null; t: number; ok?: boolean };
 
@@ -18,19 +15,18 @@ const dep = ({ id, branch, t, ok = true }: Dep) => ({
 });
 
 function plan(deps: Dep[], branches: string[], canonical = "", keepProduction = 5, openPrBranches: string[] = []) {
-  const input = JSON.stringify({
+  const out = runPlan({
     deployments: deps.map(dep),
     branches,
     open_pr_branches: openPrBranches,
     canonical,
     production_branch: "main",
     keep_production: keepProduction,
-  });
-  const out = execFileSync("jq", ["-c", "-f", PLAN], { input, encoding: "utf8" });
-  return (JSON.parse(out) as { id: string }[]).map((d) => d.id).sort();
+  }) as { id: string }[];
+  return out.map((d) => d.id).sort();
 }
 
-describe("prune-pages-plan.jq", () => {
+describe("prune-pages-plan.mjs", () => {
   it("keeps only the latest develop deployment", () => {
     const deps = [1, 2, 3].map((t) => ({ id: `d${t}`, branch: "develop", t }));
     expect(plan(deps, ["main", "develop"])).toEqual(["d1", "d2"]);

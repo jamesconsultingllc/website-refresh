@@ -2,7 +2,7 @@ name: Prune Pages deployments
 
 # Deletes Cloudflare Pages deployments nobody needs, so old builds (and their
 # old /api/lead code) don't stay reachable at their *.pages.dev URLs.
-# Rules (scripts/prune-pages-plan.jq):
+# Rules (scripts/prune-pages-plan.mjs):
 #   - branch deleted from the repo, or one with no reason to keep a
 #     deployment (not production, develop, release/* or an open PR's head):
 #     delete all of its deployments (covers previews the close-time cleanup
@@ -14,7 +14,10 @@ name: Prune Pages deployments
 #   - the live production deployment is never deleted.
 #
 # Runs after every CI / Deploy run on main, develop or release/*, weekly as a
-# sweep, and by hand (dry run by default). Scheduled and workflow_run
+# sweep, and by hand (dry run by default). It skips (and changes nothing)
+# while a CI / Deploy push or manual run is queued or in progress: that run
+# may still roll back to the previous deployment, and its own completion
+# triggers the next prune. Scheduled and workflow_run
 # triggers only fire from the default branch's copy of this file.
 
 on:
@@ -34,6 +37,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 concurrency:
   group: pages-prune
@@ -50,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts/prune-pages-plan.jq
+          sparse-checkout: scripts/prune-pages-plan.mjs
           sparse-checkout-cone-mode: false
 
       - name: Plan and delete
@@ -66,6 +70,20 @@ jobs:
           API="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects/${PROJECT}"
           AUTH="Authorization: Bearer ${CF_API_TOKEN}"
           WORK="$(mktemp -d)"
+
+          # Don't prune while a deploy is in flight: it captured the previous
+          # deployment as its rollback target, and deleting that would leave a
+          # failed E2E run nothing to roll back to.
+          active=0
+          for status in queued waiting pending requested in_progress; do
+            n=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?status=${status}&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request")] | length')
+            active=$((active + n))
+          done
+          if [ "$active" -gt 0 ]; then
+            echo "::notice::$active CI / Deploy run(s) active; skipping. The next completed run prunes."
+            exit 0
+          fi
 
           cf_get() {
             local resp
@@ -135,7 +153,7 @@ jobs:
               branches: ($branches | split("\n") | map(select(length > 0))),
               open_pr_branches: ($open_prs | split("\n") | map(select(length > 0))),
               canonical: $canonical, production_branch: $prod, keep_production: $keep}' \
-            | jq -f scripts/prune-pages-plan.jq > "$WORK/plan.json"
+            | node scripts/prune-pages-plan.mjs > "$WORK/plan.json"
 
           total=$(jq 'length' "$WORK/deployments.json")
           n=$(jq 'length' "$WORK/plan.json")
