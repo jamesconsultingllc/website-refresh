@@ -150,8 +150,20 @@ function emailDomain(email: string): string | null {
 
 const HUBSPOT_BASE = "https://api.hubapi.com";
 
+/**
+ * Per-call timeout for HubSpot requests. Without it a hung upstream holds the
+ * visitor's request (and the Worker invocation) open until the platform kills
+ * it. 8s comfortably covers HubSpot's normal latency.
+ */
+const HUBSPOT_TIMEOUT_MS = 8_000;
+
+/** fetch() against HubSpot with a timeout signal attached. Rejects on network
+ * failure or timeout (a DOMException named "TimeoutError"). */
+const hubspotFetch = (url: string, init: RequestInit): Promise<Response> =>
+  fetch(url, { ...init, signal: AbortSignal.timeout(HUBSPOT_TIMEOUT_MS) });
+
 async function searchCompanyByDomain(token: string, domain: string): Promise<string | null> {
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies/search`, {
+  const res = await hubspotFetch(`${HUBSPOT_BASE}/crm/v3/objects/companies/search`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -181,7 +193,7 @@ async function createCompany(
   const properties: Record<string, string> = { name };
   if (domain) properties.domain = domain;
 
-  const res = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/companies`, {
+  const res = await hubspotFetch(`${HUBSPOT_BASE}/crm/v3/objects/companies`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -219,7 +231,7 @@ async function associateContactToCompany(
     `${HUBSPOT_BASE}/crm/v4/objects/contacts/${encodeURIComponent(contactId)}` +
     `/associations/companies/${encodeURIComponent(companyId)}` +
     `/${PRIMARY_CONTACT_TO_COMPANY_TYPE_ID}`;
-  const res = await fetch(url, {
+  const res = await hubspotFetch(url, {
     method: "PUT",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -271,6 +283,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as LeadBody;
   } catch {
+    return json(400, { error: "invalid_json" });
+  }
+  // `null`, arrays and primitives are valid JSON but not a field object;
+  // reading fields off them would throw (null) or silently fail validation
+  // in confusing ways. Reject them the same as unparseable JSON.
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
     return json(400, { error: "invalid_json" });
   }
 
@@ -370,14 +388,22 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // 409 duplicate response as success). It is NOT an upsert. Because the function
   // is public and unauthenticated, upserting by email would let anyone overwrite
   // existing-contact fields just by knowing the email address.
-  const hsRes = await fetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${hubspotToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ properties }),
-  });
+  let hsRes: Response;
+  try {
+    hsRes = await hubspotFetch(`${HUBSPOT_BASE}/crm/v3/objects/contacts`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${hubspotToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ properties }),
+    });
+  } catch (err) {
+    // Network failure, DNS error or timeout: same generic 502 as an upstream
+    // error response, so the client never sees a bare platform 500.
+    console.error("HubSpot request failed", { reason: (err as Error)?.name ?? "unknown" });
+    return json(502, { error: "upstream_error" });
+  }
 
   let contactId: string | null = null;
   let deduped = false;
@@ -398,8 +424,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     console.error("HubSpot upstream error", { status: hsRes.status });
     return json(502, { error: "upstream_error" });
   } else {
-    const data = (await hsRes.json()) as { id?: string };
-    contactId = data.id ?? null;
+    // The contact WAS created; an unparseable 2xx body only costs us the id
+    // (and therefore the best-effort company link), not the submission.
+    try {
+      const data = (await hsRes.json()) as { id?: string };
+      contactId = data.id ?? null;
+    } catch {
+      console.error("HubSpot 2xx response was not JSON", { status: hsRes.status });
+      contactId = null;
+    }
   }
 
   let companyId: string | null = null;

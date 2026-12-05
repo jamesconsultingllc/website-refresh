@@ -279,7 +279,12 @@ Then("the form shows a success confirmation", async ({ page }) => {
 });
 
 Then('a destructive toast mentions {string}', async ({ page }, supportEmail: string) => {
-  await expect(page.getByText(new RegExp(supportEmail.replace(/\./g, "\\."), "i"))).toBeVisible({
+  // Scope to the toast viewport (an ARIA region named "Notifications ...").
+  // Radix Toast also briefly mirrors the text into a visually-hidden
+  // role="status" announcer portalled to <body>, so an unscoped getByText
+  // would match twice and trip strict mode.
+  const toasts = page.getByRole("region", { name: /notifications/i });
+  await expect(toasts.getByText(new RegExp(supportEmail.replace(/\./g, "\\."), "i"))).toBeVisible({
     timeout: 5_000,
   });
 });

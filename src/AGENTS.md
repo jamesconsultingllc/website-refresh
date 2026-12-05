@@ -193,7 +193,7 @@ Single-page marketing site for James Consulting. Vite + React 18 + TypeScript + 
 
 ### Styling System
 
-Tailwind config (`tailwind.config.ts`) drives a custom design system on top of shadcn defaults:
+Tailwind CSS v4 is configured CSS-first: the `@theme` block in `src/index.css` (there is no `tailwind.config.ts`) drives a custom design system on top of shadcn defaults. PostCSS runs `@tailwindcss/postcss`; `tailwindcss-animate` is loaded with `@plugin`.
 
 - Brand palette is exposed as CSS variables consumed via `hsl(var(--token))`. Custom scales: `steel.{700..950}`, plus the standard shadcn semantic tokens (`primary`, `secondary`, `muted`, `accent`, `card`, `popover`, `sidebar.*`).
 - Brand red is `--brand-red` (used directly via arbitrary `bg-[hsl(var(--brand-red))]` classes). The legacy `technical-red` Tailwind token is broken (CSS var was never declared) — don't reach for it.
