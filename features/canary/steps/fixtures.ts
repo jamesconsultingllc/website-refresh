@@ -21,6 +21,13 @@ export type CanaryState = {
   companyDomain?: string;
   contactId?: string;
   companyId?: string;
+  /**
+   * Company id found through the contact's association list but not yet
+   * confirmed (by a direct read) to carry the synthetic domain. Saved
+   * before the confirming read so teardown can still clean it up if that
+   * read fails, without falling back to eventually consistent search.
+   */
+  candidateCompanyId?: string;
   responseStatus?: number;
 };
 
@@ -100,6 +107,26 @@ async function searchId(
   }
 }
 
+/**
+ * Direct (immediately consistent) read of a company's domain. Teardown
+ * uses it to confirm an unverified candidate id really is the synthetic
+ * canary company before archiving it.
+ */
+async function readCompanyDomain(id: string): Promise<string | undefined> {
+  if (!HUBSPOT_TOKEN) return undefined;
+  try {
+    const res = await fetch(
+      `https://api.hubapi.com/crm/v3/objects/companies/${encodeURIComponent(id)}?properties=domain`,
+      { headers: { Authorization: `Bearer ${HUBSPOT_TOKEN}` } },
+    );
+    if (!res.ok) return undefined;
+    const json = (await res.json()) as { properties?: { domain?: string } };
+    return json.properties?.domain?.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
 export const test = base.extend<{ canary: CanaryState }>({
   canary: async ({}, use) => {
     const state: CanaryState = {};
@@ -124,6 +151,15 @@ export const test = base.extend<{ canary: CanaryState }>({
       contactId = await searchId("contacts", "email", state.email);
     }
     let companyId = state.companyId;
+    if (!companyId && state.candidateCompanyId && state.companyDomain) {
+      // The step resolved an id but failed before confirming it. Confirm
+      // its domain with a direct read; only archive on an exact match so a
+      // wrong association can never archive a real company.
+      const domain = await readCompanyDomain(state.candidateCompanyId);
+      if (domain === state.companyDomain.toLowerCase()) {
+        companyId = state.candidateCompanyId;
+      }
+    }
     if (!companyId && state.companyDomain) {
       companyId = await searchId("companies", "domain", state.companyDomain);
     }

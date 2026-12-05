@@ -285,6 +285,10 @@ Then(
       `HubSpot did not auto-associate any company to contact ${canary.contactId} ` +
         `after retries; last body: ${lastBody}`,
     ).toBeTruthy();
+    // Save the id before the confirming read below, so teardown can still
+    // archive the company (after its own direct domain check) if that read
+    // fails.
+    canary.candidateCompanyId = resolvedCompanyId!;
 
     // Read the resolved company and verify its domain matches the
     // synthetic canary subdomain. The properties read endpoint is
