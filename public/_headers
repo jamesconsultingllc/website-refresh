@@ -1,0 +1,23 @@
+# Cloudflare Pages response headers for static assets (issue #94).
+# These do NOT apply to Pages Functions (functions/api/*), which set their
+# own headers in code.
+#
+# challenges.cloudflare.com is Cloudflare Turnstile (contact form bot check).
+#
+# The CSP ships as Report-Only first: the HubSpot tracking loader injects
+# further scripts, frames and beacons from several HubSpot domains. Check the
+# browser console on a deployed preview for "[Report Only]" violations, adjust
+# the lists below, then rename the header to Content-Security-Policy to
+# enforce it.
+#
+# HSTS deliberately omits includeSubDomains and preload until every
+# subdomain of the site's domain is confirmed HTTPS-only.
+
+/*
+  Strict-Transport-Security: max-age=31536000
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Content-Security-Policy-Report-Only: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://*.hs-scripts.com https://*.hs-analytics.net https://*.hs-banner.com https://*.hscollectedforms.net https://*.usemessages.com https://*.hsadspixel.net https://*.hubspot.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://challenges.cloudflare.com https://*.hubspot.com https://*.hubapi.com https://*.hs-analytics.net https://*.hs-banner.com https://*.hscollectedforms.net https://*.hsforms.com https://*.usemessages.com wss://*.hubspot.com; frame-src https://*.hubspot.com https://*.usemessages.com https://*.hsforms.net https://challenges.cloudflare.com
