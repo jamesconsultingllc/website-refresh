@@ -262,7 +262,7 @@ const Contact = () => {
 
     const parsed = leadSchema.safeParse(raw);
     if (!parsed.success) {
-      const flat = parsed.error.flatten().fieldErrors;
+      const flat = z.flattenError(parsed.error).fieldErrors;
       const next: Record<string, string> = {};
       for (const [k, v] of Object.entries(flat)) if (v && v[0]) next[k] = t(v[0]);
       setErrors(next);
