@@ -17,6 +17,7 @@ export default defineConfig({
       "src/**/*.{test,spec}.{ts,tsx}",
       "functions/**/*.{test,spec}.{ts,tsx}",
       "features/api/**/*.{test,spec}.{ts,tsx}",
+      "scripts/**/*.{test,spec}.{ts,tsx}",
     ],
   },
   resolve: {
