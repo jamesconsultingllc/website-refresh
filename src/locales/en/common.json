@@ -7,7 +7,10 @@
     "whyUs": "Why Choose Us",
     "testimonials": "Testimonials",
     "contact": "Contact",
-    "getQuote": "Get a quote"
+    "getQuote": "Get a quote",
+    "label": "Main",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu"
   },
   "hero": {
     "tagline": "Local craft · Worldwide delivery",

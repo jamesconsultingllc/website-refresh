@@ -1,7 +1,7 @@
-import { useState, cloneElement, isValidElement } from "react";
+import { useState, useRef, useEffect, cloneElement, isValidElement } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { z } from "zod";
-import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin } from "lucide-react";
+import { Shield, Code2, Layout, TrendingUp, Workflow, Sparkles, CheckCircle2, Star, ArrowRight, Loader2, Facebook, Linkedin, Menu, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,8 +63,36 @@ const Index = () => {
   );
 };
 
+// Section links shared by the desktop nav and the mobile menu, so the two
+// can't drift apart.
+const NAV_LINKS = [
+  { href: "#services", key: "nav.services" },
+  { href: "#trust", key: "nav.whyUs" },
+  { href: "#testimonials", key: "nav.testimonials" },
+  { href: "#contact", key: "nav.contact" },
+] as const;
+
 const Nav = () => {
   const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  // Escape closes the menu and returns focus to the toggle, so keyboard
+  // users aren't left on a link that just disappeared.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        toggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
+
+  const closeMenu = () => setMenuOpen(false);
+
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
       <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
@@ -72,16 +100,50 @@ const Nav = () => {
           <img src={logo} alt={t("nav.logoAlt")} className="h-9 w-9 object-contain" />
           <span className="font-semibold tracking-tight">{t("nav.brand")}</span>
         </a>
-        <nav className="hidden md:flex items-center gap-8 text-sm text-muted-foreground">
-          <a href="#services" className="hover:text-foreground transition-colors">{t("nav.services")}</a>
-          <a href="#trust" className="hover:text-foreground transition-colors">{t("nav.whyUs")}</a>
-          <a href="#testimonials" className="hover:text-foreground transition-colors">{t("nav.testimonials")}</a>
-          <a href="#contact" className="hover:text-foreground transition-colors">{t("nav.contact")}</a>
+        <nav aria-label={t("nav.label")} className="hidden md:flex items-center gap-8 text-sm text-muted-foreground">
+          {NAV_LINKS.map(({ href, key }) => (
+            <a key={href} href={href} className="hover:text-foreground transition-colors">{t(key)}</a>
+          ))}
           <Button asChild size="sm" className="rounded-full bg-foreground text-background hover:bg-foreground/85">
             <a href="#contact">{t("nav.getQuote")}</a>
           </Button>
         </nav>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="md:hidden inline-flex h-11 w-11 items-center justify-center rounded-md text-foreground hover:bg-muted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          aria-expanded={menuOpen}
+          aria-controls="mobile-menu"
+          aria-label={menuOpen ? t("nav.closeMenu") : t("nav.openMenu")}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {menuOpen ? <X className="h-6 w-6" aria-hidden="true" /> : <Menu className="h-6 w-6" aria-hidden="true" />}
+        </button>
       </div>
+      {menuOpen && (
+        <nav
+          id="mobile-menu"
+          aria-label={t("nav.label")}
+          className="md:hidden border-t border-border bg-background px-6 pb-6 pt-2"
+        >
+          <ul className="flex flex-col">
+            {NAV_LINKS.map(({ href, key }) => (
+              <li key={href}>
+                <a
+                  href={href}
+                  onClick={closeMenu}
+                  className="block py-3 text-base text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {t(key)}
+                </a>
+              </li>
+            ))}
+          </ul>
+          <Button asChild className="mt-4 w-full rounded-full bg-foreground text-background hover:bg-foreground/85">
+            <a href="#contact" onClick={closeMenu}>{t("nav.getQuote")}</a>
+          </Button>
+        </nav>
+      )}
     </header>
   );
 };

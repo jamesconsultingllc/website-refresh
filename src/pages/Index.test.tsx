@@ -13,9 +13,10 @@
  *   - Photos losing alt text (a11y regression)
  *   - Section ordering bugs that would break in-page anchor navigation
  *   - Nav menu losing the testimonials link
+ *   - The mobile menu losing its disclosure semantics (issue #95)
  */
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import Index from "./Index";
 
 vi.mock("@/hooks/use-toast", () => ({
@@ -104,13 +105,57 @@ describe("Index page — testimonials", () => {
   });
 });
 
+describe("Index page — mobile menu", () => {
+  const toggle = () => screen.getByRole("button", { name: /^(open|close) menu$/i });
+
+  it("starts closed, with a disclosure button that controls the menu", () => {
+    render(<Index />);
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(toggle()).toHaveAttribute("aria-controls", "mobile-menu");
+    expect(toggle()).toHaveAccessibleName("Open menu");
+    expect(document.getElementById("mobile-menu")).toBeNull();
+  });
+
+  it("opens to show every section link and the Get a quote CTA", () => {
+    render(<Index />);
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(toggle()).toHaveAccessibleName("Close menu");
+    const menu = document.getElementById("mobile-menu")!;
+    expect(menu).not.toBeNull();
+    const links = within(menu).getAllByRole("link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "#services",
+      "#trust",
+      "#testimonials",
+      "#contact",
+      "#contact",
+    ]);
+    expect(within(menu).getByRole("link", { name: /get a quote/i })).toBeInTheDocument();
+  });
+
+  it("closes when a link is chosen", () => {
+    render(<Index />);
+    fireEvent.click(toggle());
+    fireEvent.click(within(document.getElementById("mobile-menu")!).getByRole("link", { name: /^services$/i }));
+    expect(document.getElementById("mobile-menu")).toBeNull();
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes on Escape and returns focus to the toggle", () => {
+    render(<Index />);
+    fireEvent.click(toggle());
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.getElementById("mobile-menu")).toBeNull();
+    expect(toggle()).toHaveFocus();
+  });
+});
+
 describe("Index page — navigation", () => {
   it("nav exposes a Testimonials link pointing at #testimonials", () => {
     render(<Index />);
-    // The home page renders only one nav (no separate mobile menu), so
-    // there is exactly one "Testimonials" link. If a mobile menu is added
-    // later this test will fail with both anchors named in the message,
-    // signalling that the assertion needs to be scoped to a specific nav.
+    // The mobile menu is only rendered while open, so with it closed there
+    // is exactly one "Testimonials" link (the desktop nav's).
     const links = screen.getAllByRole("link", { name: /^testimonials$/i });
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAttribute("href", "#testimonials");
