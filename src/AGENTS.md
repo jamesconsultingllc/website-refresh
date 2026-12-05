@@ -18,8 +18,8 @@ This is a small marketing SPA, not a multi-feature business app, so the strict "
 src/
 ├── pages/             # Route components (Index, NotFound)
 ├── components/        # Page sections that compose UI primitives
-│   └── ui/            # shadcn/ui primitives — generated, treat as read-only
-├── hooks/             # Shared React hooks (use-mobile, use-toast)
+│   └── ui/            # shadcn/ui primitives in use — generated, treat as read-only
+├── hooks/             # Shared React hooks (use-toast)
 ├── lib/               # Pure utilities (cn(), etc.)
 ├── assets/            # Imported static assets
 └── test/
@@ -93,7 +93,7 @@ Every input is wired with `<Label htmlFor>`, `aria-required` when required, `ari
 
 ### Toasts
 
-Prefer the `sonner` toaster for status messages (it's a polite live region by default). The shadcn `useToast` hook is wired and accessible — use it; don't roll your own.
+Use the shadcn `useToast` hook for status messages: it is wired and accessible, so don't roll your own.
 
 ---
 
@@ -135,7 +135,7 @@ When the requirement comes in: use `react-i18next` with namespaced JSON under `s
 - Pages Function returns error codes — client maps to user-friendly messages (today: hardcoded English; future: `t(`errors.${code}`)`)
 - Show user-friendly messages, never stack traces or raw upstream errors
 - Use React Error Boundaries for unexpected crashes
-- For form-level failures, surface via `useToast` / `sonner`
+- For form-level failures, surface via `useToast`
 
 ---
 
@@ -183,12 +183,12 @@ Single-page marketing site for James Consulting. Vite + React 18 + TypeScript + 
 
 ### Architecture
 
-- Entry: `src/main.tsx` → `src/App.tsx`. `App.tsx` wires `QueryClientProvider`, `TooltipProvider`, both toaster variants (`@/components/ui/toaster` and `@/components/ui/sonner`), then `BrowserRouter` with two routes: `/` → `pages/Index.tsx`, `*` → `pages/NotFound.tsx`. New routes go **above** the catch-all `*` route.
-- `src/components/ui/` is shadcn/ui — generated via the shadcn CLI per `components.json` (style `default`, base color `slate`, CSS variables, alias `@/components/ui`). Treat these files as generated: regenerate with `npx shadcn@latest add <component>` rather than hand-editing where possible.
-- Page sections live directly in `src/components/` (e.g. `NavLink.tsx`); they compose primitives from `components/ui`.
+- Entry: `src/main.tsx` → `src/App.tsx`. `App.tsx` wires `TooltipProvider` and the shadcn `Toaster` (`@/components/ui/toaster`), then `BrowserRouter` with two routes: `/` → `pages/Index.tsx`, `*` → `pages/NotFound.tsx`. New routes go **above** the catch-all `*` route.
+- `src/components/ui/` is shadcn/ui — generated via the shadcn CLI per `components.json` (style `default`, base color `slate`, CSS variables, alias `@/components/ui`). Treat these files as generated: regenerate with `npx shadcn@latest add <component>` rather than hand-editing where possible. Only the components the app uses are kept; add others with the same command when needed (it also installs their Radix packages).
+- Page sections currently live in `src/pages/Index.tsx`; shared components go in `src/components/` and compose primitives from `components/ui`.
 - `src/lib/utils.ts` exports `cn()` (clsx + tailwind-merge). Use it for all conditional className composition.
-- `src/hooks/` holds shared hooks (`use-mobile`, `use-toast`). The toast hook is the bridge to the shadcn `Toaster`; Sonner is available in parallel for simpler notifications.
-- Vite config dedupes `react`, `react-dom`, `react/jsx-runtime`, `react/jsx-dev-runtime`, `@tanstack/react-query`, `@tanstack/query-core` — preserve these if you touch the resolve config (Lovable's preview environment hoists deps oddly without it). `lovable-tagger` runs only in development mode; don't remove it (Lovable depends on it for component selection in their editor).
+- `src/hooks/` holds shared hooks (`use-toast`). The toast hook is the bridge to the shadcn `Toaster`. There is no Sonner toaster and no react-query; add them back only when something uses them.
+- Vite config dedupes `react`, `react-dom`, `react/jsx-runtime`, `react/jsx-dev-runtime` — preserve these if you touch the resolve config (Lovable's preview environment hoists deps oddly without it). `lovable-tagger` runs only in development mode; don't remove it (Lovable depends on it for component selection in their editor).
 - The `@/*` path alias maps to `src/*` (mirrored in `vite.config.ts` and `vitest.config.ts`).
 
 ### Styling System
@@ -199,7 +199,7 @@ Tailwind CSS v4 is configured CSS-first: the `@theme` block in `src/index.css` (
 - Brand red is `--brand-red` (used directly via arbitrary `bg-[hsl(var(--brand-red))]` classes). The legacy `technical-red` Tailwind token is broken (CSS var was never declared) — don't reach for it.
 - Fonts: `font-sans` = Plus Jakarta Sans, `font-mono` = IBM Plex Mono.
 - Custom shadows (`shadow-red`, `shadow-soft`) and `bg-gradient-soft` are wired to CSS variables defined in `src/index.css` — change tokens there, not in the Tailwind config.
-- Dark mode is class-based (`darkMode: ["class"]`) and `next-themes` is installed; prefer toggling via the theme provider rather than ad-hoc `dark:` variants tied to system preference.
+- Dark mode is class-based. There is no theme provider installed; if dark mode is added, toggle the class (e.g. with `next-themes`) rather than ad-hoc `dark:` variants tied to system preference.
 
 ### Pages Function: `functions/api/lead.ts`
 
