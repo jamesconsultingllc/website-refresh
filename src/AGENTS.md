@@ -290,6 +290,14 @@ Never commit directly to `main` or `develop`. Never start a feature off `main`.
 - Deployments are immutable. New pushes create new deployments; old ones can be deleted via `wrangler pages deployment delete <id> --project-name=jc-website -f`.
 - Secrets bind at deploy time, not request time. After pushing a new secret to Preview/Production, **redeploy** for it to take effect.
 
+#### Deployment pruning (`.github/workflows/prune-pages-deployments.yml`)
+
+- Runs after every CI / Deploy run on `main`, `develop` or `release/*`, weekly (Sundays), and by hand (dry run by default).
+- Skips while a CI / Deploy push or manual run is in flight, so it never deletes a rollback target that run still needs.
+- Keeps only the latest successful deployment of `develop`, `release/*` and open PR branches (plus anything newer), the newest 5 successful production deployments (rollback targets) and the live production deployment. Deletes every deployment of any other branch, including branches that no longer exist or have no open PR.
+- Old deployments keep their old code and stay reachable at their `<id>.<project>.pages.dev` URL until deleted, so pruning also retires builds that predate a security fix.
+- The rules live in `scripts/prune-pages-plan.mjs`, tested by `scripts/prune-pages-plan.test.ts`.
+
 #### Per-PR preview lifecycle (`.github/workflows/ci.yml`)
 
 - PRs from `feature/*` or `hotfix/*` heads (same-repo only — fork PRs are skipped because they can't access `CLOUDFLARE_API_TOKEN`) get an automatic preview deploy on `opened`/`synchronize`/`reopened`. The workflow comments (and updates) a sticky URL on the PR. `release/*` PRs are intentionally **excluded** from per-PR preview because the `push` trigger on the same SHA already deploys to the `release-<name>.<project>.pages.dev` staging alias — reviewers validate against that.
