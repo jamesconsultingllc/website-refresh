@@ -127,24 +127,33 @@ browser.
 
 ### Abuse protection setup
 
-1. **Turnstile** (bot check). In the Cloudflare dashboard, create a Turnstile
-   widget (Managed mode) with the production hostname and
-   `jc-website-380.pages.dev` (no `*.`: Turnstile rejects wildcards, and
-   adding a hostname also authorizes its subdomains, so every branch preview
-   is covered). Then:
-   - set the **repository** variable (not an environment variable)
-     `VITE_TURNSTILE_SITE_KEY` to the site key. The PR-preview build runs
-     without a GitHub environment, so an environment-scoped value would leave
-     previews without a widget;
-   - set the Pages secret `TURNSTILE_SECRET_KEY` in both Pages environments:
+1. **Turnstile** (bot check). The widget already exists (Managed mode),
+   site key `0x4AAAAAAGhjw92czcK8xNf0`. Its hostnames must be the production
+   hostname and `jc-website-380.pages.dev`, with no `*.` (Turnstile rejects
+   wildcards, and a hostname also authorizes its subdomains, so every
+   branch preview is covered).
+   - **Site key**: public, so CI bakes it into the preview and deploy builds
+     (`.github/workflows/ci.yml`). A repository variable
+     `VITE_TURNSTILE_SITE_KEY` overrides it. Local and mocked-E2E builds get
+     no key and render no widget.
+   - **Secret key**: a Pages secret, `TURNSTILE_SECRET_KEY`, in both Pages
+     environments. Copy it from the dashboard (Turnstile → the widget →
+     Settings) and paste it at the prompt, so it never lands in shell
+     history:
      ```bash
      npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website --env=production
      npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=jc-website --env=preview
      ```
+   - **Server checks**: `/api/lead` accepts a token only when siteverify
+     reports `success`, the action `contact` (the form's widget sends it),
+     and a hostname in `TURNSTILE_HOSTNAMES` (optional Pages variable,
+     comma-separated). When that is unset, the hostname must be the one
+     serving the request, which fits a same-origin form on production and
+     on every preview.
 
-   Deploy the site key first. The server only enforces Turnstile once
-   `TURNSTILE_SECRET_KEY` is set, so setting it before the widget is live
-   would reject every submission. The site's CSP must allow
+   The server only enforces Turnstile once `TURNSTILE_SECRET_KEY` is set. Set
+   it only on an environment whose deployment renders the widget, or every
+   submission there is rejected. The site's CSP must allow
    `https://challenges.cloudflare.com` for scripts and frames.
 
    Pages secrets bind at deploy time, so **redeploy** production and any
@@ -152,6 +161,11 @@ browser.
    `CANARY_BYPASS_TOKEN` below). Until then the running deployment has no
    secret and accepts submissions without a Turnstile check. Re-run the
    deploy workflow, or push to the branch.
+
+   **Check it**: on the deployed site, submit the form once (it succeeds),
+   then replay the same request from the browser's network tab (Copy as
+   fetch). The replay gets 403 `captcha_failed`, because tokens are
+   single-use.
 2. **Canary.** Set the Pages secret `CANARY_BYPASS_TOKEN` (Production) to the
    same value as the GitHub secret, so the canary's `X-Canary-Auth` header
    skips Turnstile.

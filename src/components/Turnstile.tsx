@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { TURNSTILE_ACTION } from "@/lib/turnstile";
 
 /**
  * Cloudflare Turnstile widget (issue #93). Renders only when a site key is
@@ -10,7 +11,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 type TurnstileApi = {
   render: (
     el: HTMLElement,
-    opts: { sitekey: string; theme?: "auto" | "light" | "dark"; language?: string; size?: "flexible" | "normal" | "compact" },
+    opts: { sitekey: string; action?: string; theme?: "auto" | "light" | "dark"; language?: string; size?: "flexible" | "normal" | "compact" },
   ) => string;
   reset: (widgetId: string) => void;
   remove: (widgetId: string) => void;
@@ -82,6 +83,7 @@ export const Turnstile = forwardRef<TurnstileHandle, { siteKey: string }>(({ sit
       size = sizeFor(containerRef.current.clientWidth);
       widgetIdRef.current = api.render(containerRef.current, {
         sitekey: siteKey,
+        action: TURNSTILE_ACTION,
         theme: "auto",
         language: "auto",
         size,

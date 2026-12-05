@@ -562,7 +562,10 @@ describeFeature(feature, ({ Rule, BeforeEachScenario, AfterEachScenario }) => {
       let res: Response;
       Given("HubSpot and Turnstile are configured", () => {});
       And("Turnstile will accept the token and HubSpot will accept the contact", () => {
-        queue({ status: 200, _json: { success: true } }, { status: 201, _json: { id: "1" } });
+        queue(
+          { status: 200, _json: { success: true, action: "contact", hostname: "example.test" } },
+          { status: 201, _json: { id: "1" } },
+        );
       });
       When("a visitor submits a valid lead with a Turnstile token", async () => {
         res = await handler({

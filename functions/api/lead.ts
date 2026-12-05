@@ -57,6 +57,10 @@ interface Env {
   // otherwise 403 `captcha_failed`. Unset disables the check, so the secret
   // can be rolled out after the widget's site key is live.
   TURNSTILE_SECRET_KEY?: string;
+  // Optional comma-separated hostnames a Turnstile token may have been solved
+  // on. Unset: only the hostname serving this request (the form is
+  // same-origin, so that covers production and every preview).
+  TURNSTILE_HOSTNAMES?: string;
   // Shared secret the scheduled canary sends as `X-Canary-Auth` (the same
   // value the Cloudflare WAF skip rule matches). A matching header skips the
   // Turnstile check only, because a headless browser can't reliably pass the
@@ -155,6 +159,10 @@ const hubspotFetch = (url: string, init: RequestInit): Promise<Response> =>
 const MAX_BODY_BYTES = 16 * 1024;
 
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+/** Must match the `action` the contact form's widget renders with
+ * (src/lib/turnstile.ts), so a token issued for another form is refused. */
+const TURNSTILE_ACTION = "contact";
+const TURNSTILE_TIMEOUT_MS = 10_000;
 
 /** True when the request's media type is application/json (any params). */
 const isJsonContentType = (header: string | null): boolean =>
@@ -199,7 +207,12 @@ async function readBodyCapped(request: Request, maxBytes: number): Promise<BodyR
  * Verify a Turnstile token with Cloudflare. Any failure (bad token, network
  * error, timeout, unparseable reply) counts as not verified: fail closed.
  */
-async function verifyTurnstile(secret: string, token: string, remoteIp: string | null): Promise<boolean> {
+async function verifyTurnstile(
+  secret: string,
+  token: string,
+  remoteIp: string | null,
+  allowedHosts: readonly string[],
+): Promise<boolean> {
   const form = new FormData();
   form.append("secret", secret);
   form.append("response", token);
@@ -208,14 +221,29 @@ async function verifyTurnstile(secret: string, token: string, remoteIp: string |
     const res = await fetch(TURNSTILE_VERIFY_URL, {
       method: "POST",
       body: form,
-      signal: AbortSignal.timeout(HUBSPOT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
     });
     if (!res.ok) return false;
-    const data = (await res.json()) as { success?: unknown };
-    return data.success === true;
+    const data = (await res.json()) as { success?: unknown; action?: unknown; hostname?: unknown };
+    return (
+      data.success === true &&
+      data.action === TURNSTILE_ACTION &&
+      typeof data.hostname === "string" &&
+      allowedHosts.includes(data.hostname.toLowerCase())
+    );
   } catch {
     return false;
   }
+}
+
+/** Hostnames a token may come from: TURNSTILE_HOSTNAMES if set, else this
+ * request's own hostname. */
+function turnstileHosts(env: Env, request: Request): string[] {
+  const configured = (typeof env.TURNSTILE_HOSTNAMES === "string" ? env.TURNSTILE_HOSTNAMES : "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : [new URL(request.url).hostname.toLowerCase()];
 }
 
 const json = (status: number, body: unknown): Response =>
@@ -363,7 +391,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       const verified =
         token.length > 0 &&
         token.length <= 2048 &&
-        (await verifyTurnstile(turnstileSecret, token, request.headers.get("cf-connecting-ip")));
+        (await verifyTurnstile(
+          turnstileSecret,
+          token,
+          request.headers.get("cf-connecting-ip"),
+          turnstileHosts(env, request),
+        ));
       if (!verified) {
         return json(403, { error: "captcha_failed" });
       }

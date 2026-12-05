@@ -42,11 +42,11 @@ name: CI / Deploy
 # Required GitHub environment variables (per env: dev/staging/prod):
 #   VITE_SITE_URL            — public site URL for that environment
 #
-# Optional GitHub REPOSITORY variable (not environment-scoped: the PR-preview
-# build job has no environment, so an environment value would not reach it):
-#   VITE_TURNSTILE_SITE_KEY  — Cloudflare Turnstile site key baked into the
-#                              build. Unset: no widget. Pair it with the
-#                              TURNSTILE_SECRET_KEY Pages secret.
+# Turnstile site key (public): the preview and deploy builds bake in the
+# key of the site's widget. A REPOSITORY variable VITE_TURNSTILE_SITE_KEY
+# overrides it (not environment-scoped: the PR-preview build job has no
+# environment). The local/mocked-E2E build gets no key, so no widget. Pair
+# it with the TURNSTILE_SECRET_KEY Pages secret.
 #
 # Optional GitHub environment variables:
 #   E2E_BASE_URL             — Human-facing URL for that environment. NOT
@@ -284,7 +284,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ steps.alias.outputs.url }}
           VITE_ROBOTS: noindex, nofollow
-          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '0x4AAAAAAGhjw92czcK8xNf0' }}
         run: npm run build
 
       # Stamp preview build with current SHA. On `pull_request` events,
@@ -597,7 +597,7 @@ jobs:
         env:
           VITE_SITE_URL: ${{ vars.VITE_SITE_URL }}
           VITE_ROBOTS: ${{ steps.vars.outputs.robots }}
-          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || '0x4AAAAAAGhjw92czcK8xNf0' }}
         run: npm run build
 
       # Stamp the build artifact with the current commit SHA so the post-deploy

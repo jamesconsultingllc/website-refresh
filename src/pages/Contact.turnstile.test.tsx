@@ -52,7 +52,7 @@ describe("<Contact /> with Turnstile", () => {
     render(<Index />);
 
     await waitFor(() => expect(turnstile.render).toHaveBeenCalled());
-    expect(turnstile.render.mock.calls[0][1]).toMatchObject({ sitekey: "site-key-123" });
+    expect(turnstile.render.mock.calls[0][1]).toMatchObject({ sitekey: "site-key-123", action: "contact" });
 
     await user.type(screen.getByLabelText(/^first name/i), "Ada");
     await user.type(screen.getByLabelText(/^last name/i), "Lovelace");

@@ -563,7 +563,10 @@ describe("POST /api/lead — request gating (issue #93)", () => {
 
 describe("POST /api/lead — Turnstile (issue #93)", () => {
   const env = { HUBSPOT_PRIVATE_APP_TOKEN: "t", TURNSTILE_SECRET_KEY: "ts-secret" };
-  const siteverify = (success: boolean) => ({ status: 200, _json: { success } });
+  const siteverify = (success: boolean, extra: Record<string, unknown> = {}) => ({
+    status: 200,
+    _json: { success, action: "contact", hostname: "example.test", ...extra },
+  });
 
   it("is not enforced when TURNSTILE_SECRET_KEY is unset", async () => {
     queue({ status: 201, _json: { id: "1" } });
@@ -605,6 +608,37 @@ describe("POST /api/lead — Turnstile (issue #93)", () => {
     const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "bad" }), env });
     expect(res.status).toBe(403);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["issued for another action", { action: "signup" }],
+    ["with no action", { action: undefined }],
+    ["solved on another hostname", { hostname: "evil.example" }],
+    ["with no hostname", { hostname: undefined }],
+  ])("rejects a token %s", async (_label, extra) => {
+    queue(siteverify(true, extra));
+    const res = await handler({ request: mkReq({ ...VALID, turnstileToken: "tok" }), env });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "captcha_failed" });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // HubSpot never called
+  });
+
+  it("accepts a hostname listed in TURNSTILE_HOSTNAMES", async () => {
+    queue(siteverify(true, { hostname: "www.example.com" }), { status: 201, _json: { id: "1" } });
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "example.com, WWW.example.com" },
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not accept the request's own hostname when TURNSTILE_HOSTNAMES is set", async () => {
+    queue(siteverify(true));
+    const res = await handler({
+      request: mkReq({ ...VALID, turnstileToken: "tok" }),
+      env: { ...env, TURNSTILE_HOSTNAMES: "www.example.com" },
+    });
+    expect(res.status).toBe(403);
   });
 
   it("fails closed when siteverify is unreachable", async () => {
