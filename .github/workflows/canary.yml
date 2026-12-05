@@ -71,19 +71,23 @@ jobs:
     env:
       CANARY_MODE: "1"
       E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
-      CANARY_BYPASS_TOKEN: ${{ secrets.CANARY_BYPASS_TOKEN }}
-      HUBSPOT_PRIVATE_APP_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
+    # Secrets are scoped to the steps that read them (not job-level env) so
+    # `npm ci` / `playwright install` never run with the prod HubSpot token
+    # in their environment.
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: "20.19"
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Validate env
+        env:
+          CANARY_BYPASS_TOKEN: ${{ secrets.CANARY_BYPASS_TOKEN }}
+          HUBSPOT_PRIVATE_APP_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
         # Fail fast with a clear message if a required secret/var is
         # missing or whitespace-only on the prod environment, so the
         # failure log points at configuration rather than a confusing
@@ -115,6 +119,9 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run canary E2E
+        env:
+          CANARY_BYPASS_TOKEN: ${{ secrets.CANARY_BYPASS_TOKEN }}
+          HUBSPOT_PRIVATE_APP_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
         run: npm run test:e2e:canary
 
       - name: Upload Playwright report on failure
