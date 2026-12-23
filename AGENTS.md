@@ -118,7 +118,7 @@ Unit tests alone don't make a feature complete here. Which suites a change needs
 |---|---|---|---|
 | Function scenarios (`features/api`) | Any change to the lead endpoint: validation, spam protection, HubSpot calls or error responses | `npm test` | CI, on every pull request |
 | E2E, mocked (`features/e2e`) | Any new or changed page, form or navigation. Each flow needs its happy path, its main error and an accessibility scenario | `npm run test:e2e` | CI, on every pull request. A merge needs it to pass |
-| E2E, deployed | Every change that is deployed | `npm run test:e2e:deployed` | CI, after each branch deployment. Pull request previews don't run it. If its tests fail, CI rolls back to the previous deployment, when there is one |
+| E2E, deployed | Every change that is deployed | `npm run test:e2e:deployed`, with `E2E_BASE_URL` set to the deployed site. The contact form scenarios also need `E2E_TEST_MODE_TOKEN` to match that site's setting. Never commit or print it | CI, after each branch deployment. Pull request previews don't run it. If its tests fail, CI rolls back to the previous deployment, when there is one |
 
 ### When work is Done
 
