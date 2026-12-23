@@ -110,6 +110,29 @@ Write failing test → Write minimum code to pass → Refactor
 
 ---
 
+## Integration and E2E tests
+
+Unit tests alone don't make a feature complete here. Which suites a change needs:
+
+| Suite | Required when | How to run | Where it runs |
+|---|---|---|---|
+| Function scenarios (`features/api`) | Any change to the lead endpoint: validation, spam protection, HubSpot calls or error responses | `npm test` | CI, on every pull request |
+| E2E, mocked (`features/e2e`) | Any new or changed page, form or navigation. Each flow needs its happy path, its main error and an accessibility scenario | `npm run test:e2e` | CI, on every pull request. A merge needs it to pass |
+| E2E, deployed | Every change that is deployed | `npm run test:e2e:deployed` | CI, after each branch deployment. Pull request previews don't run it. If its tests fail, CI rolls back to the previous deployment, when there is one |
+
+### When work is Done
+
+- A work item is Done only when every suite its change needs, from the table above, has run and passed
+  on the final code. Link the run, or paste the result, in the work item.
+- A skipped, cancelled or missing run is not a pass. Check that the job really ran.
+- If a suite can't run yet, leave the work item open, say why in it, and link the work item that
+  will fix the suite. Only the owner can accept the gap, and that decision is recorded in the item.
+- Never skip, weaken or delete a scenario to get a green run. A flaky scenario gets its own work item.
+- A change that doesn't alter behavior, such as docs or a refactor, needs no new scenarios, but the
+  existing suites must still pass.
+
+---
+
 ## Security Requirements (OWASP)
 
 All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.

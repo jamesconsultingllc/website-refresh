@@ -253,7 +253,7 @@ This repo uses three layers of tests, all required by AGENTS.md (BDD + TDD First
    - Generated specs land in `.features-gen/` (gitignored).
    - playwright-bdd quirk: step callbacks must use object-destructuring on the first arg (`({ page }, foo)` or `({}, foo)`). `({}, ...)` is intentional when the step doesn't need `page`; the `no-empty-pattern` ESLint rule is disabled for `features/**`.
    - `createBdd()` does NOT export `And` / `But` — Gherkin `And`/`But` steps reuse the previous keyword's registration. Always import `Given` / `When` / `Then` only.
-4. **CI**: every push and PR runs `lint + test + build`. The E2E job (browser + axe) runs only on push to `develop` / `main` / `release/*` to keep PR feedback fast. Failures upload the `playwright-report/` artifact.
+4. **CI**: every push and PR runs `lint + test + build`. The mocked E2E job (browser + axe) runs on every PR too, and a merge needs it to pass. The deployed E2E job runs after each branch deployment, not for pull request previews. Failures upload the `playwright-report/` artifact.
 
 When adding a new feature: write the `.feature` first, then the unit tests, then the implementation. The Pages Function (`functions/api/lead.ts`) is fully covered by both unit tests and BDD scenarios — keep it that way.
 
